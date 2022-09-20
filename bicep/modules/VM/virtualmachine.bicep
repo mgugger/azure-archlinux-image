@@ -7,6 +7,7 @@ param location string = resourceGroup().location
 module nic '../vnet/nic.bicep' = {
   name: 'vm-wireguard-nic'
   params: {
+    name: 'vm-wireguard'
     location: location
     subnetId: subnetId
     publicIpId: publicIpId
