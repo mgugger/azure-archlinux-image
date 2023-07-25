@@ -12,12 +12,6 @@ jobs:
         uses: actions/checkout@v3
         with:
           fetch-depth: 0
-          github-server-url: 'https://example.com/git/'
-
-      - name: Clone external repository with subpath
-        run: |
-          # Replace "EXTERNAL_REPO_URL" with the URL of the external repository and "SUBPATH" with the desired subpath
-          git clone --branch master https://example.com/git/example/azure-archlinux-image.git
       
       - name: Setup `packer`
         uses: hashicorp/setup-packer@main
