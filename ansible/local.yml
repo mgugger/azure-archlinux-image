@@ -26,7 +26,7 @@
     #- snapper
     #- restic
     #- caddy
-    #- vaultwarden
+    - { role: vaultwarden, tags: [apps, vaultwarden] }
     # - grafana-alloy
     #- jellyfin
     #- pacman-auto-update

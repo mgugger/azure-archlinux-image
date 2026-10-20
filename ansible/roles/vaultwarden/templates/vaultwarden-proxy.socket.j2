@@ -1,0 +1,9 @@
+[Unit]
+Description=Vaultwarden on-demand HTTP listener
+
+[Socket]
+ListenStream=127.0.0.1:{{ vaultwarden_activation_port }}
+NoDelay=true
+
+[Install]
+WantedBy=sockets.target

@@ -1,5 +1,14 @@
 ---
 vaultwarden_service_name: vaultwarden
+vaultwarden_activation_port: 8000
+vaultwarden_backend_port: 8001
+vaultwarden_idle_timeout: 10min
+vaultwarden_proxy_name: "{{ vaultwarden_service_name }}-proxy"
+vaultwarden_caddyfile: /etc/caddy/Caddyfile
+vaultwarden_activation_env_file: /etc/vaultwarden/socket-activation.env
+# DOMAIN can also be persisted by the admin UI in this file. Only its URL path
+# is read to find the readiness endpoint; existing settings/secrets are preserved.
+vaultwarden_config_file: /var/lib/vaultwarden/config.json
 vaultwarden_user: vaultwarden
 vaultwarden_group: vaultwarden
 vaultwarden_proxy_env_file: /etc/systemd/system/proxy.env

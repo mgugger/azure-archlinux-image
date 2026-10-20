@@ -1,9 +1,20 @@
 ---
+- name: Validate Vaultwarden activation settings
+  ansible.builtin.assert:
+    that:
+      - vaultwarden_activation_port | int > 1024
+      - vaultwarden_activation_port | int < 65536
+      - vaultwarden_backend_port | int > 1024
+      - vaultwarden_backend_port | int < 65536
+      - vaultwarden_activation_port | int != vaultwarden_backend_port | int
+      - vaultwarden_idle_timeout is match('^[1-9][0-9]*(s|min|h)$')
+
 - name: Install vaultwarden
   community.general.pacman:
     name:
       - vaultwarden
       - vaultwarden-web
+      - curl
     state: present
     update_cache: false
   environment:
@@ -59,9 +70,7 @@
     owner: root
     group: root
     mode: '0644'
-  notify:
-    - Reload systemd daemon
-    - Restart vaultwarden
+  notify: Reconfigure Vaultwarden activation
 
 - name: Apply vaultwarden systemd common hardening
   ansible.builtin.copy:
@@ -70,9 +79,7 @@
     owner: root
     group: root
     mode: '0644'
-  notify:
-    - Reload systemd daemon
-    - Restart vaultwarden
+  notify: Reconfigure Vaultwarden activation
 
 - name: Apply vaultwarden service specific hardening
   ansible.builtin.copy:
@@ -81,9 +88,7 @@
     owner: root
     group: root
     mode: '0644'
-  notify:
-    - Reload systemd daemon
-    - Restart vaultwarden
+  notify: Reconfigure Vaultwarden activation
 
 - name: Check whether vaultwarden env file already exists
   ansible.builtin.stat:
@@ -109,10 +114,116 @@
       DATA_FOLDER=/var/lib/vaultwarden
       LOG_FILE=/var/log/vaultwarden/vaultwarden.log
   when: not vaultwarden_env_stat.stat.exists and not vaultwarden_env_backup_stat.stat.exists
-  notify: Restart vaultwarden
+  notify: Reconfigure Vaultwarden activation
 
-- name: Enable and start vaultwarden
+- name: Require the Vaultwarden environment before configuring activation
+  ansible.builtin.stat:
+    path: "{{ vaultwarden_env_file }}"
+  register: vaultwarden_activation_env_stat
+
+- name: Require restoration of an existing Vaultwarden environment backup
+  ansible.builtin.assert:
+    that: vaultwarden_activation_env_stat.stat.exists or ansible_check_mode
+    fail_msg: "Restore {{ vaultwarden_env_file }} from its backup before starting Vaultwarden."
+
+- name: Read the Vaultwarden readiness URL path without exposing credentials
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python
+      - -c
+      - "{{ lookup('ansible.builtin.file', 'health-path.py') }}"
+      - "{{ vaultwarden_env_file }}"
+      - "{{ vaultwarden_config_file }}"
+  register: vaultwarden_health_path
+  changed_when: false
+  check_mode: false
+  when: vaultwarden_activation_env_stat.stat.exists
+
+- name: Ensure Vaultwarden activation directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - /etc/vaultwarden
+    - "/etc/systemd/system/{{ vaultwarden_service_name }}.service.d"
+
+- name: Configure the Vaultwarden backend listener without changing existing secrets
+  ansible.builtin.copy:
+    dest: "{{ vaultwarden_activation_env_file }}"
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      ROCKET_ADDRESS=127.0.0.1
+      ROCKET_PORT={{ vaultwarden_backend_port }}
+  notify: Reconfigure Vaultwarden activation
+
+- name: Configure Vaultwarden on-demand lifecycle
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ vaultwarden_service_name }}.service.d/zz-socket-activation.conf"
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      [Unit]
+      StopWhenUnneeded=yes
+
+      [Service]
+      # Loaded after the package's and proxy's EnvironmentFile settings.
+      EnvironmentFile={{ vaultwarden_activation_env_file }}
+  notify: Reconfigure Vaultwarden activation
+
+- name: Configure Vaultwarden activation socket
+  ansible.builtin.template:
+    src: vaultwarden-proxy.socket.j2
+    dest: "/etc/systemd/system/{{ vaultwarden_proxy_name }}.socket"
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reconfigure Vaultwarden activation
+
+- name: Configure Vaultwarden activation proxy
+  ansible.builtin.template:
+    src: vaultwarden-proxy.service.j2
+    dest: "/etc/systemd/system/{{ vaultwarden_proxy_name }}.service"
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reconfigure Vaultwarden activation
+
+- name: Disable Caddy upstream pooling for Vaultwarden without changing its headers
+  ansible.builtin.replace:
+    path: "{{ vaultwarden_caddyfile }}"
+    regexp: '(?m)^([ \t]*)reverse_proxy 127\.0\.0\.1:{{ vaultwarden_activation_port }}[ \t]*\{(?:\n[ \t]*transport http \{\n[ \t]*keepalive off\n[ \t]*\})?'
+    replace: '\g<1>reverse_proxy 127.0.0.1:{{ vaultwarden_activation_port }} {\n\g<1>    transport http {\n\g<1>        keepalive off\n\g<1>    }'
+    validate: /usr/bin/caddy validate --adapter caddyfile --config %s
+    backup: true
+  notify: Reload Caddy for Vaultwarden
+
+- name: Remove obsolete standalone Vaultwarden notification upstream
+  ansible.builtin.replace:
+    path: "{{ vaultwarden_caddyfile }}"
+    regexp: '(?m)^[ \t]*reverse_proxy /notifications/hub 127\.0\.0\.1:3012[ \t]*\n'
+    replace: ''
+    validate: /usr/bin/caddy validate --adapter caddyfile --config %s
+    backup: true
+  notify: Reload Caddy for Vaultwarden
+
+- name: Disable direct Vaultwarden boot activation
   ansible.builtin.systemd:
     name: "{{ vaultwarden_service_name }}"
+    enabled: false
+  notify: Reconfigure Vaultwarden activation
+
+- name: Apply Vaultwarden activation changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start the Vaultwarden activation socket only
+  ansible.builtin.systemd:
+    name: "{{ vaultwarden_proxy_name }}.socket"
     enabled: true
     state: started
+  when: not ansible_check_mode

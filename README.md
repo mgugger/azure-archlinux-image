@@ -138,6 +138,41 @@ and `trilium-next-server.service` with `systemctl`. The socket should remain
 `active (listening)` when both services are inactive. A request through
 `https://example.com/note/api/health-check` should wake Trilium.
 
+## Vaultwarden on-demand activation
+
+The `vaultwarden` role uses the same activation pattern as Trilium: Caddy keeps
+its upstream **127.0.0.1:8000**, a systemd socket starts `vaultwarden-proxy.service`,
+and the proxy starts Vaultwarden on **127.0.0.1:8001**. Only the socket is
+boot-enabled. After **10 minutes without open connections**, the proxy exits and
+Vaultwarden stops gracefully. Notification WebSockets can keep it running while
+clients remain connected; this deliberately avoids interrupting those clients.
+
+A separate, last-loaded environment file sets the backend address/port without
+overwriting `/etc/vaultwarden.env`, passwords, keys, or the admin configuration.
+Readiness uses `/alive`, including the URL prefix from `DOMAIN` or the persisted
+admin configuration (for example `/vault/alive`). The role preserves existing
+Caddy headers/access rules, disables upstream pooling for Vaultwarden, and removes
+the obsolete port-3012 notification directive. Current Vaultwarden serves HTTP
+and notification WebSockets through the same listener. Existing Caddy sites must
+already be present; this role does not reconstruct them. Stopping Vaultwarden
+also postpones scheduled maintenance until it next runs.
+
+Defaults expose `vaultwarden_activation_port`, `vaultwarden_backend_port`, and
+`vaultwarden_idle_timeout`. Apply just this role with:
+
+```bash
+env LANG=C.UTF-8 LC_ALL=C.UTF-8 ansible-playbook \
+  -i '192.168.8.0,' -u example ansible/local.yml --tags vaultwarden
+
+python -m unittest discover -s ansible/tests -p 'test_vaultwarden_activation.py'
+```
+
+Inspect `vaultwarden-proxy.socket`, `vaultwarden-proxy.service`, and
+`vaultwarden.service` using `systemctl`. A request through
+`https://example.com/vault/alive` wakes the application without needing an
+administrator login. Boot enablement is configured but does not require a reboot
+to apply.
+
 ## Recreating Immich, Papra, and OneDrive mounts
 
 The opt-in roles in [ansible/local.yml](ansible/local.yml) reproduce the
