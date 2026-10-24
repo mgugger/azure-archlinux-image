@@ -1,7 +1,55 @@
 ---
 caddy_service_name: caddy
+# Jellyfin has no global switch to stop serving already-indexed images.
+# Scope the block to the Jellyfin virtual host, never Immich or other sites.
+caddy_jellyfin_disable_artwork: true
+caddy_jellyfin_upstream: 127.0.0.1:8096
 caddy_proxy_env_file: /etc/systemd/system/proxy.env
-caddy_default_site_domain: <domain>
+# Public Vaultwarden keeps its existing /vault base path.
+# Examples only. Supply real settings using an external private vars file.
+caddy_public_domain: example.com
+caddy_vaultwarden_path: /vault/*
+# Explicit, disjoint local addresses; replace examples through private vars.
+# Use the WAN NIC's local address (not Azure's NAT public IP).
+caddy_public_bind_addresses: [192.0.2.10]
+caddy_internal_bind_addresses: [100.64.0.10, 'fd00::10']
+caddy_netbird_interface: wt0
+# The shared primary hostname always serves /vault/ on WAN and NetBird, and
+# /note/ only on NetBird, using the same Let's Encrypt certificate on both.
+caddy_internal_sites:
+  # Additional hostnames use the internal CA. A distinct name is required:
+  # Caddy cannot use both ACME and internal
+  # certificate issuers for one hostname, even on separate listeners.
+  - domain: home.example.com
+    routes:
+      - path: /note/*
+        strip_prefix: /note
+        upstream: 127.0.0.1:8080
+        socket_activation: true
+      - path: /audiobookshelf/*
+        upstream: 127.0.0.1:13378
+      - path: /admin/*
+        upstream: 127.0.0.1:9090
+      # Include admin assets/API paths as well as the admin page itself.
+      - path: /vault/*
+        upstream: 127.0.0.1:8000
+        socket_activation: true
+      - path: /
+        root: /usr/share/webapps/home_page
+  - domain: pics.example.com
+    upstream: 127.0.0.1:2283
+  - domain: docs.example.com
+    upstream: 127.0.0.1:1221
+  - domain: aigw.example.com
+    upstream: 127.0.0.1:8086
+  - domain: media.example.com
+    upstream: 127.0.0.1:8096
+# Open WebUI and NetBird
+# own separate site fragments; no application role edits the global options.
+caddy_netbird_idle_timeout: 24h
+# Arch's caddy unit sets XDG_DATA_HOME=/var/lib.
+caddy_internal_ca_root: /var/lib/caddy/pki/authorities/local/root.crt
+caddy_acme_email: admin@example.com
 caddy_restic_root_files_path: /etc/restic/root.files
 caddy_backup_paths:
   - /etc/caddy

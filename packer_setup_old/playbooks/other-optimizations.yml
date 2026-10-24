@@ -29,7 +29,7 @@
       net.ipv4.tcp_slow_start_after_idle = 0
       net.ipv4.tcp_tw_reuse = 1
       net.ipv4.ip_local_port_range = 10240 65535
-      net.ipv4.tcp_abort_on_overflow = 1
+      net.ipv4.tcp_abort_on_overflow = 0
 
 - name: Create /etc/systemd/system.conf.d/ for global systemd overrides
   ansible.builtin.file:

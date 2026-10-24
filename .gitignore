@@ -12,6 +12,10 @@ hosts.ini
 # Local Ansible secrets (do not commit)
 ansible/secrets/*.local.yml
 
+# Generated Python bytecode can embed private deployment values.
+__pycache__/
+*.py[cod]
+
 # Local run logs
 playbook.log
 !ansible/secrets/*.example.yml

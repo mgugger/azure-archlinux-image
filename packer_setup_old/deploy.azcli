@@ -1,4 +1,4 @@
-baseline='mdgcorpimagebuilder'
+baseline='exampleimagebuilder'
 location='switzerlandnorth'
 pubkeydata=$(cat ~/.ssh/id_rsa.pub)
 vm_admin_name=$(whoami)

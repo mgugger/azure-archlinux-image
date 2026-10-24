@@ -56,6 +56,9 @@
     mode: '0600'
   when: immich_env_stat.stat.exists
 
+- name: Prepare durable local thumbnails before changing the container mount
+  ansible.builtin.include_tasks: local-thumbs.yml
+
 - name: Manage Immich compose configuration
   ansible.builtin.template:
     src: docker-compose.yml.j2
@@ -98,11 +101,12 @@
     path: "{{ immich_restic_files_path }}"
   register: immich_restic_stat
 
-- name: Register Immich configuration and local database for backup
+- name: Register Immich configuration, local database and thumbnails for backup
   ansible.builtin.lineinfile:
     path: "{{ immich_restic_files_path }}"
     line: "{{ item }}"
   loop:
     - "{{ immich_compose_dir }}"
     - "{{ immich_db_data_location if immich_db_data_location.startswith('/') else immich_compose_dir ~ '/' ~ immich_db_data_location }}"
+    - "{{ immich_thumbs_location }}"
   when: immich_restic_stat.stat.exists

@@ -3,6 +3,11 @@
   ansible.builtin.systemd:
     daemon_reload: true
 
+- name: Restart tinyproxy for Caddy
+  ansible.builtin.systemd:
+    name: tinyproxy
+    state: restarted
+
 - name: Restart caddy
   ansible.builtin.systemd:
     name: "{{ caddy_service_name }}"

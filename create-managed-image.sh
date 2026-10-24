@@ -4,7 +4,7 @@ set -euo pipefail
 # Create an Azure managed image from a VHD in blob storage.
 # Required env vars: AZURE_STORAGE_ACCOUNT, AZURE_RESOURCE_GROUP
 
-AZURE_STORAGE_ACCOUNT="${AZURE_STORAGE_ACCOUNT:?Set AZURE_STORAGE_ACCOUNT (e.g. mdgcorpvmimages)}"
+AZURE_STORAGE_ACCOUNT="${AZURE_STORAGE_ACCOUNT:?Set AZURE_STORAGE_ACCOUNT (e.g. examplestorage)}"
 AZURE_RESOURCE_GROUP="${AZURE_RESOURCE_GROUP:?Set AZURE_RESOURCE_GROUP}"
 IMAGE_NAME="${IMAGE_NAME:-archlinux}"
 CONTAINER_NAME="archlinux"

@@ -20,7 +20,7 @@ packer build \
 -var "storage_account_name=TODO" \
 -var "password=TODO" \
 -var "random_seed_for_oath=TODO" \
--var "resource_group_for_image=mdgcorp_storage" \
+-var "resource_group_for_image=example_storage" \
 -var "luks_passphrase=TODO" \
 server-archlinux-packer.pkr.hcl
 ```

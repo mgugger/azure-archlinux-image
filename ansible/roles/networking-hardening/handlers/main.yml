@@ -8,7 +8,23 @@
     argv: [/usr/bin/nft, --file, /etc/nftables.conf]
   changed_when: true
 
+- name: Apply TCP transport settings
+  ansible.builtin.command:
+    argv: [/usr/bin/sysctl, --load, /etc/sysctl.d/zz-tcp-transport.conf]
+  changed_when: true
+
 - name: Restart tinyproxy
   ansible.builtin.systemd:
     name: tinyproxy
     state: restarted
+
+- name: Restart running proxy consumers
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: restarted
+  loop:
+    - caddy.service
+    - vaultwarden.service
+    - grafana-alloy.service
+    - jellyfin.service
+  when: ansible_facts.services.get(item, {}).get('state') == 'running'

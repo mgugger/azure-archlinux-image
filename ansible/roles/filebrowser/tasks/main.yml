@@ -1,0 +1,306 @@
+---
+- name: Validate File Browser configuration
+  ansible.builtin.assert:
+    that:
+      - filebrowser_domain is match('^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?[.])+[a-zA-Z]{2,63}$')
+      - filebrowser_domain != 'example.com'
+      - not filebrowser_domain.endswith('.example.com')
+      - filebrowser_port | int > 1024
+      - filebrowser_port | int < 65536
+      - filebrowser_backend_port | int > 1024
+      - filebrowser_backend_port | int < 65536
+      - filebrowser_port | int != filebrowser_backend_port | int
+      - filebrowser_idle_timeout is match('^[1-9][0-9]*(s|min|h)$')
+      - filebrowser_admin_username is match('^[a-zA-Z0-9_.-]+$')
+      - filebrowser_root is match('^/srv/[a-zA-Z0-9_-]+$')
+      - filebrowser_mounts | length > 0
+      - filebrowser_mounts | map(attribute='name') | unique | length == filebrowser_mounts | length
+      - filebrowser_minimum_password_length | int > 0
+      - filebrowser_state_dir is match('^/var/lib/[a-zA-Z0-9_-]+$')
+      - filebrowser_config_dir is match('^/etc/[a-zA-Z0-9_-]+$')
+    fail_msg: Supply a real internal hostname, an unprivileged port, and safe absolute paths in private host vars.
+
+- name: Validate the selected File Browser mounts
+  ansible.builtin.assert:
+    that:
+      - item.name is match('^[a-zA-Z0-9_-]+$')
+      - item.path is match('^/mnt/[a-zA-Z0-9_/-]+$')
+      - item.service is match('^[a-zA-Z0-9_-]+[.]service$')
+  loop: "{{ filebrowser_mounts }}"
+
+- name: Check File Browser prerequisites
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /usr/bin/caddy
+    - /etc/caddy/Caddyfile
+    - /etc/caddy/sites/internal
+  register: filebrowser_prerequisites
+
+- name: Require managed Caddy before File Browser
+  ansible.builtin.assert:
+    that: item.stat.exists
+    fail_msg: "Apply caddy first; missing {{ item.item }}."
+  loop: "{{ filebrowser_prerequisites.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Require active cloud mounts without creating local replacements
+  ansible.builtin.command:
+    argv: [/usr/bin/mountpoint, -q, "{{ item.path }}"]
+  loop: "{{ filebrowser_mounts }}"
+  changed_when: false
+  check_mode: false
+
+- name: Install File Browser from AUR
+  ansible.builtin.include_role:
+    name: yay-bin
+    tasks_from: install-aur
+  vars:
+    aur_application: FILEBROWSER
+    aur_packages: ["{{ filebrowser_package_name }}"]
+    aur_proxy_url: "{{ filebrowser_proxy_url }}"
+    aur_proxy_domains: "{{ filebrowser_proxy_domains }}"
+
+- name: Install the File Browser activation readiness probe
+  ansible.builtin.package:
+    name: curl
+    state: present
+
+- name: Ensure File Browser service group exists
+  ansible.builtin.group:
+    name: filebrowser
+    system: true
+
+- name: Ensure an unprivileged File Browser service account exists
+  ansible.builtin.user:
+    name: filebrowser
+    group: filebrowser
+    system: true
+    home: "{{ filebrowser_state_dir }}"
+    create_home: false
+    shell: /usr/bin/nologin
+
+- name: Ensure private File Browser state exists without traversing OneDrive
+  ansible.builtin.file:
+    path: "{{ filebrowser_state_dir }}"
+    state: directory
+    owner: filebrowser
+    group: filebrowser
+    mode: '0700'
+
+- name: Ensure root-owned File Browser configuration directory exists
+  ansible.builtin.file:
+    path: "{{ filebrowser_config_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Create the private bind-mount view outside the cloud source trees
+  ansible.builtin.file:
+    path: "{{ filebrowser_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Check for an existing File Browser database
+  ansible.builtin.stat:
+    path: "{{ filebrowser_state_dir }}/filebrowser.db"
+  register: filebrowser_database
+
+- name: Check for saved File Browser bootstrap credentials
+  ansible.builtin.stat:
+    path: "{{ filebrowser_config_dir }}/bootstrap-admin.json"
+  register: filebrowser_credentials
+
+- name: Generate bootstrap credentials only for a new installation
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python
+      - -c
+      - "import json,secrets,sys; print(json.dumps({'username': sys.argv[1], 'password': sys.argv[2] or secrets.token_urlsafe(32)}))"
+      - "{{ filebrowser_admin_username }}"
+      - "{{ filebrowser_admin_password }}"
+  register: filebrowser_generated_credentials
+  changed_when: false
+  no_log: true
+  when: not filebrowser_database.stat.exists and not filebrowser_credentials.stat.exists and not ansible_check_mode
+
+- name: Save bootstrap credentials without replacing existing credentials
+  ansible.builtin.copy:
+    dest: "{{ filebrowser_config_dir }}/bootstrap-admin.json"
+    content: "{{ filebrowser_generated_credentials.stdout }}\n"
+    force: false
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+  diff: false
+  when: not filebrowser_database.stat.exists and not filebrowser_credentials.stat.exists and not ansible_check_mode
+
+- name: Protect saved bootstrap credentials
+  ansible.builtin.file:
+    path: "{{ filebrowser_config_dir }}/bootstrap-admin.json"
+    owner: root
+    group: root
+    mode: '0600'
+  when: filebrowser_credentials.stat.exists
+
+- name: Atomically initialize an authenticated database without resetting restored users
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python
+      - -c
+      - |
+        import json, os, secrets, subprocess, sys, tempfile
+        database, credentials, root, port, minimum_length = sys.argv[1:]
+        temporary = database + '.bootstrap'
+        os.umask(0o077)
+        user = json.load(open(credentials))
+        try:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+            base = ['/usr/bin/filebrowser', '--database', temporary]
+            subprocess.run(base + ['config', 'init', '--root', root,
+                '--address', '127.0.0.1', '--port', port, '--auth.method=json',
+                '--signup=false', '--disableExec=true', '--perm.execute=false',
+                '--minimumPasswordLength', minimum_length], check=True)
+            # Initialize permissions with a strong transient password, then
+            # import the requested bcrypt hash. Explicit bootstrap overrides
+            # may deliberately use a common password rejected by users add.
+            subprocess.run(base + ['users', 'add', user['username'], secrets.token_urlsafe(32),
+                '--perm.admin=true', '--perm.execute=false'], check=True)
+            with tempfile.TemporaryDirectory(dir=os.path.dirname(database)) as directory:
+                users_file = directory + '/users.json'
+                subprocess.run(base + ['users', 'export', users_file], check=True)
+                users = json.load(open(users_file))
+                assert len(users) == 1
+                users[0]['password'] = subprocess.check_output(
+                    ['/usr/bin/filebrowser', 'hash', user['password']], text=True).strip()
+                with open(users_file, 'w') as stream:
+                    json.dump(users, stream)
+                subprocess.run(base + ['users', 'import', users_file, '--overwrite'], check=True)
+            os.replace(temporary, database)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+      - "{{ filebrowser_state_dir }}/filebrowser.db"
+      - "{{ filebrowser_config_dir }}/bootstrap-admin.json"
+      - "{{ filebrowser_root }}"
+      - "{{ filebrowser_backend_port | string }}"
+      - "{{ filebrowser_minimum_password_length | string }}"
+    creates: "{{ filebrowser_state_dir }}/filebrowser.db"
+  no_log: true
+  when: not filebrowser_database.stat.exists and not ansible_check_mode
+  notify: Reconfigure File Browser activation
+
+- name: Protect the File Browser database
+  ansible.builtin.file:
+    path: "{{ filebrowser_state_dir }}/filebrowser.db"
+    owner: filebrowser
+    group: filebrowser
+    mode: '0600'
+  when: not ansible_check_mode or filebrowser_database.stat.exists
+
+- name: Configure the loopback File Browser server
+  ansible.builtin.template:
+    src: filebrowser.json.j2
+    dest: "{{ filebrowser_config_dir }}/filebrowser.json"
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reconfigure File Browser activation
+
+- name: Install the mount-dependent File Browser service
+  ansible.builtin.template:
+    src: filebrowser.service.j2
+    dest: /etc/systemd/system/filebrowser.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reconfigure File Browser activation
+
+- name: Install the File Browser activation socket
+  ansible.builtin.template:
+    src: filebrowser-proxy.socket.j2
+    dest: /etc/systemd/system/filebrowser-proxy.socket
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reconfigure File Browser activation
+
+- name: Install the File Browser activation proxy
+  ansible.builtin.template:
+    src: filebrowser-proxy.service.j2
+    dest: /etc/systemd/system/filebrowser-proxy.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reconfigure File Browser activation
+
+- name: Read direct File Browser boot activation state
+  ansible.builtin.command:
+    argv: [/usr/bin/systemctl, is-enabled, filebrowser.service]
+  register: filebrowser_boot_activation
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Disable direct File Browser boot activation
+  ansible.builtin.systemd:
+    name: filebrowser.service
+    enabled: false
+  # A unit without [Install] is static, not enabled. Repeatedly disabling a
+  # static unit makes Ansible report changes and unnecessarily resets the socket.
+  when: filebrowser_boot_activation.stdout in ['enabled', 'enabled-runtime']
+  notify: Reconfigure File Browser activation
+
+- name: Apply File Browser activation changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start only the File Browser listener
+  ansible.builtin.systemd:
+    name: filebrowser-proxy.socket
+    enabled: true
+    state: started
+  when: not ansible_check_mode
+
+# Do not probe HTTP on every role run: that would wake an idle backend.
+
+- name: Publish File Browser through a validated internal Caddy fragment
+  ansible.builtin.blockinfile:
+    path: "{{ filebrowser_caddy_site_file }}"
+    create: true
+    owner: root
+    group: root
+    mode: '0644'
+    marker: '# {mark} ANSIBLE FILEBROWSER'
+    block: "{{ lookup('ansible.builtin.template', 'filebrowser.Caddyfile.j2') }}"
+    validate: /usr/bin/caddy validate --adapter caddyfile --config %s
+  notify: Reload Caddy for File Browser
+
+- name: Apply the File Browser Caddy site
+  ansible.builtin.meta: flush_handlers
+
+- name: Check for restic backup registration
+  ansible.builtin.stat:
+    path: "{{ filebrowser_restic_files_path }}"
+  register: filebrowser_restic
+
+- name: Register local File Browser state and configuration for backup
+  ansible.builtin.lineinfile:
+    path: "{{ filebrowser_restic_files_path }}"
+    line: "{{ item }}"
+  loop:
+    - "{{ filebrowser_state_dir }}"
+    - "{{ filebrowser_config_dir }}"
+    - /etc/systemd/system/filebrowser.service
+    - /etc/systemd/system/filebrowser-proxy.socket
+    - /etc/systemd/system/filebrowser-proxy.service
+  when: filebrowser_restic.stat.exists
+
+- name: Report File Browser access
+  ansible.builtin.debug:
+    msg: "Open https://{{ filebrowser_domain }}. Initial credentials are stored only on the server in {{ filebrowser_config_dir }}/bootstrap-admin.json; change the password after login. Configure private DNS and trust Caddy's internal CA."

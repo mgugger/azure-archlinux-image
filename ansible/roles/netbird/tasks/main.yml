@@ -4,6 +4,8 @@
     that:
       - netbird_domain is match('^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?[.])+[a-zA-Z]{2,63}$')
       - netbird_domain == netbird_domain | trim
+      - netbird_domain != 'example.com'
+      - not netbird_domain.endswith('.example.com')
       - netbird_listen_address is match('^127[.]0[.]0[.]1:[0-9]+$')
       - netbird_healthcheck_address is match('^127[.]0[.]0[.]1:[0-9]+$')
       - netbird_listen_address.split(':')[-1] | int > 1024
@@ -15,7 +17,7 @@
       - netbird_dashboard_dir is match('^/var/lib/netbird-dashboard(/[a-zA-Z0-9_-]+)*$')
       - netbird_stun_port | int > 1024
       - netbird_stun_port | int < 65536
-    fail_msg: "Use a public DNS hostname, loopback-only backend endpoints, an unprivileged STUN port, and a dashboard directory under /var/lib/netbird-dashboard."
+    fail_msg: "Supply a real public hostname through external private vars, loopback-only backend endpoints, an unprivileged STUN port, and a dashboard directory under /var/lib/netbird-dashboard. Repository example hostnames are not deployable."
 
 - name: Load server-local NetBird secrets
   ansible.builtin.include_tasks: secrets.yml
@@ -38,6 +40,7 @@
     - /usr/bin/yay
     - /usr/bin/caddy
     - "{{ netbird_caddyfile }}"
+    - /etc/caddy/sites/public
     - /etc/tinyproxy/filter
     - /etc/nftables.conf
     - /usr/bin/nft
@@ -261,64 +264,8 @@
     not netbird_dashboard_index.stat.exists
   changed_when: true
 
-- name: Add validated NetBird site without replacing existing Caddy sites
-  ansible.builtin.blockinfile:
-    path: "{{ netbird_caddyfile }}"
-    marker: "# {mark} ANSIBLE NETBIRD SITE"
-    backup: true
-    block: "{{ lookup('ansible.builtin.template', 'netbird.Caddyfile.j2') }}"
-    validate: /usr/bin/caddy validate --adapter caddyfile --config %s
-  notify: Reload Caddy for NetBird
-
-- name: Read Caddy global options before configuring stream timeouts
-  ansible.builtin.slurp:
-    src: "{{ netbird_caddyfile }}"
-  register: netbird_caddy_existing
-
-- name: Add a global servers block when Caddy has no global options
-  ansible.builtin.blockinfile:
-    path: "{{ netbird_caddyfile }}"
-    insertbefore: BOF
-    marker: '# {mark} ANSIBLE NETBIRD GLOBAL OPTIONS'
-    block: |
-      {
-          servers {
-          }
-      }
-    validate: /usr/bin/caddy validate --adapter caddyfile --config %s
-  when: not (netbird_caddy_existing.content | b64decode is search('(?m)^\\s*servers\\s*\\{')) and not (netbird_caddy_existing.content | b64decode is search('\\A\\s*\\{'))
-  notify: Reload Caddy for NetBird
-
-- name: Add a servers block to existing Caddy global options when absent
-  ansible.builtin.replace:
-    path: "{{ netbird_caddyfile }}"
-    regexp: '\A(\s*\{[^\S\n]*\n)'
-    replace: '\1    servers {\n    }\n'
-    validate: /usr/bin/caddy validate --adapter caddyfile --config %s
-  when: not (netbird_caddy_existing.content | b64decode is search('(?m)^\\s*servers\\s*\\{')) and (netbird_caddy_existing.content | b64decode is search('\\A\\s*\\{'))
-  notify: Reload Caddy for NetBird
-
-- name: Extend Caddy idle timeouts for long-lived NetBird gRPC streams
-  ansible.builtin.blockinfile:
-    path: "{{ netbird_caddyfile }}"
-    insertafter: '^\s*servers \{$'
-    marker: '        # {mark} ANSIBLE NETBIRD GRPC TIMEOUT'
-    block: |2
-            timeouts {
-                # Bidirectional gRPC streams may be quiet in either direction.
-                read_body_idle {{ netbird_caddy_write_idle_timeout }}
-                write_idle {{ netbird_caddy_write_idle_timeout }}
-            }
-    validate: /usr/bin/caddy validate --adapter caddyfile --config %s
-  notify: Reload Caddy for NetBird
-
-- name: Add IPv6 only to Caddy matchers that already trust NetBird IPv4
-  ansible.builtin.replace:
-    path: "{{ netbird_caddyfile }}"
-    regexp: '^(\s*not remote_ip (?=[^\n]*100\.64\.0\.0/10)(?![^\n]*fc00::/7)[^\n]+)$'
-    replace: '\1 fc00::/7'
-    validate: /usr/bin/caddy validate --adapter caddyfile --config %s
-  notify: Reload Caddy for NetBird
+- name: Configure the public NetBird Caddy site
+  ansible.builtin.include_tasks: caddy.yml
 
 - name: Apply NetBird service and Caddy configuration
   ansible.builtin.meta: flush_handlers

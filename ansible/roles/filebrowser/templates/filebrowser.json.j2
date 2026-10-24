@@ -1,0 +1,10 @@
+{
+  "address": "127.0.0.1",
+  "port": {{ filebrowser_backend_port | int }},
+  "root": {{ filebrowser_root | to_json }},
+  "database": {{ (filebrowser_state_dir ~ '/filebrowser.db') | to_json }},
+  "log": "stdout",
+  "disableExec": true,
+  "disableThumbnails": true,
+  "disablePreviewResize": true
+}

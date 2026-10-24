@@ -1,19 +1,22 @@
 User tinyproxy
 Group tinyproxy
-Port 8888
-Listen 0.0.0.0
+Port {{ tinyproxy_port }}
+Listen {{ tinyproxy_listen_address }}
 Timeout 600
 
 DefaultErrorFile "/usr/share/tinyproxy/default.html"
 StatFile "/usr/share/tinyproxy/stats.html"
 Syslog On
-LogLevel Notice
+LogLevel {{ tinyproxy_log_level }}
 PidFile "/run/tinyproxy/tinyproxy.pid"
 
 MaxClients 100
 Allow 127.0.0.1
 Allow ::1
 Allow 10.89.0.0/24
+{% for client in tinyproxy_netbird_allowed_clients %}
+Allow {{ client }}
+{% endfor %}
 ViaProxyName "tinyproxy"
 
 Filter "/etc/tinyproxy/filter"

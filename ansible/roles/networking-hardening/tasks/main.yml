@@ -1,6 +1,51 @@
 ---
 - name: Gather service facts
+  tags: [proxy]
   ansible.builtin.service_facts:
+
+- name: Validate the NetBird-only listener addresses
+  tags: [firewall]
+  ansible.builtin.assert:
+    that:
+      - caddy_internal_bind_addresses | length > 0
+      - item is match('^[0-9a-fA-F:.]+$')
+      - item not in ['0.0.0.0', '::']
+      - caddy_netbird_interface is match('^[a-zA-Z0-9_-]{1,15}$')
+    fail_msg: Supply explicit NetBird IPv4/IPv6 addresses and an interface name in private host vars.
+  loop: "{{ caddy_internal_bind_addresses }}"
+
+# Without nonlocal bind, self-hosting the NetBird control plane can deadlock:
+# Caddy needs wt0 to bind, while the VPN client needs public Caddy to enroll.
+- name: Allow address-bound Caddy to start before the overlay exists
+  tags: [firewall]
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/60-caddy-bind.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      # Listener destination/ingress restrictions are enforced by nftables.
+      net.ipv4.ip_nonlocal_bind = 1
+      net.ipv6.ip_nonlocal_bind = 1
+
+- name: Read current nonlocal bind settings
+  tags: [firewall]
+  ansible.builtin.command:
+    argv: [/usr/bin/sysctl, -n, net.ipv4.ip_nonlocal_bind, net.ipv6.ip_nonlocal_bind]
+  register: caddy_nonlocal_bind
+  changed_when: false
+  check_mode: false
+
+- name: Apply nonlocal bind settings before starting Caddy
+  tags: [firewall]
+  ansible.builtin.command:
+    argv: [/usr/bin/sysctl, --load, /etc/sysctl.d/60-caddy-bind.conf]
+  when: caddy_nonlocal_bind.stdout_lines != ['1', '1']
+  changed_when: true
+
+- name: Configure secure TCP loss recovery without changing firewall policy
+  tags: [tcp]
+  ansible.builtin.import_tasks: tcp.yml
 
 - name: Validate additional inbound UDP ports
   ansible.builtin.assert:
@@ -43,14 +88,8 @@
 
 # ── tinyproxy ──────────────────────────────────────────────────────────────
 
-- name: Deploy tinyproxy configuration
-  ansible.builtin.copy:
-    src: tinyproxy.conf
-    dest: /etc/tinyproxy/tinyproxy.conf
-    owner: root
-    group: root
-    mode: '0644'
-  notify: Restart tinyproxy
+- name: Configure tinyproxy local and NetBird access
+  ansible.builtin.import_tasks: tinyproxy.yml
 
 - name: Ensure tinyproxy systemd drop-in directory exists
   ansible.builtin.file:
@@ -175,6 +214,10 @@
     state: started
     daemon_reload: "{{ networking_hardening_nft_unit.changed }}"
 
+- name: Apply firewall changes before subsequent application roles
+  tags: [firewall]
+  ansible.builtin.meta: flush_handlers
+
 # ── mirror list (fetched via tinyproxy once nftables is active) ─────────────
 
 - name: Fetch active Arch Linux mirror list via tinyproxy
@@ -219,6 +262,7 @@
 # ── proxy environment ──────────────────────────────────────────────────────
 
 - name: Set system-wide proxy environment variables
+  tags: [proxy]
   ansible.builtin.lineinfile:
     path: /etc/environment
     regexp: "^{{ item.key }}="
@@ -229,10 +273,11 @@
     - { key: HTTP_PROXY,  value: 'http://127.0.0.1:8888' }
     - { key: https_proxy, value: 'http://127.0.0.1:8888' }
     - { key: HTTPS_PROXY, value: 'http://127.0.0.1:8888' }
-    - { key: no_proxy,    value: 'localhost,127.0.0.1' }
-    - { key: NO_PROXY,    value: 'localhost,127.0.0.1' }
+    - { key: no_proxy,    value: '{{ networking_hardening_no_proxy }}' }
+    - { key: NO_PROXY,    value: '{{ networking_hardening_no_proxy }}' }
 
 - name: Deploy per-unit systemd proxy environment file
+  tags: [proxy]
   ansible.builtin.copy:
     dest: /etc/systemd/system/proxy.env
     owner: root
@@ -243,5 +288,6 @@
       https_proxy=http://127.0.0.1:8888
       HTTP_PROXY=http://127.0.0.1:8888
       HTTPS_PROXY=http://127.0.0.1:8888
-      no_proxy=localhost,127.0.0.1
-      NO_PROXY=localhost,127.0.0.1
+      no_proxy={{ networking_hardening_no_proxy }}
+      NO_PROXY={{ networking_hardening_no_proxy }}
+  notify: Restart running proxy consumers

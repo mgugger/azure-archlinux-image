@@ -3,12 +3,15 @@
   ansible.builtin.assert:
     that:
       - open_webui_domain is match('^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?[.])+[a-zA-Z]{2,63}$')
+      - open_webui_domain != 'example.com'
+      - not open_webui_domain.endswith('.example.com')
       - open_webui_port | string is match('^[0-9]+$')
       - open_webui_port | int > 1024
       - open_webui_port | int < 65536
-      - open_webui_bifrost_url is match('^http://127[.]0[.]0[.]1:[0-9]+/openai/v1$')
+      - open_webui_bifrost_url is match('^https?://[a-zA-Z0-9.-]+(:[0-9]+)?/openai/v1$')
+      - (open_webui_bifrost_url | urlsplit('hostname')) == '127.0.0.1' or (open_webui_bifrost_url | urlsplit('scheme')) == 'https'
       - open_webui_admin_email is match('^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9.-]+$')
-    fail_msg: "Use a DNS hostname, valid administrator email, and a loopback-only Bifrost endpoint."
+    fail_msg: "Supply a real hostname through external private vars, a valid administrator email, and a loopback HTTP or HTTPS Bifrost endpoint. Repository example hostnames are not deployable."
 
 - name: Check Caddy prerequisites
   ansible.builtin.stat:
@@ -16,6 +19,7 @@
   loop:
     - /usr/bin/caddy
     - "{{ open_webui_caddyfile }}"
+    - /etc/caddy/sites/internal
   register: open_webui_prerequisites
 
 - name: Require Caddy before publishing Open WebUI
@@ -104,14 +108,8 @@
     mode: '0600'
   when: open_webui_secret_stat.stat.exists
 
-- name: Configure Open WebUI environment
-  ansible.builtin.template:
-    src: environment.j2
-    dest: /etc/open-webui/environment
-    owner: root
-    group: root
-    mode: '0644'
-  notify: Restart Open WebUI
+- name: Configure Open WebUI gateway trust and environment
+  ansible.builtin.import_tasks: configure.yml
 
 - name: Configure loopback-only Open WebUI service
   ansible.builtin.template:
@@ -147,13 +145,8 @@
   delay: 10
   when: not ansible_check_mode
 
-- name: Publish Open WebUI through a validated Caddy site
-  ansible.builtin.blockinfile:
-    path: "{{ open_webui_caddyfile }}"
-    marker: "# {mark} ANSIBLE OPEN WEBUI"
-    block: "{{ lookup('ansible.builtin.template', 'open-webui.Caddyfile.j2') }}"
-    validate: /usr/bin/caddy validate --adapter caddyfile --config %s
-  notify: Reload Caddy for Open WebUI
+- name: Configure the internal Open WebUI Caddy site
+  ansible.builtin.include_tasks: caddy.yml
 
 - name: Enable and start Caddy
   ansible.builtin.systemd:

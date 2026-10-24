@@ -1,0 +1,34 @@
+---
+- name: Install TCP transport defaults after legacy hardening files
+  ansible.builtin.copy:
+    src: zz-tcp-transport.conf
+    dest: /etc/sysctl.d/zz-tcp-transport.conf
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+  register: networking_tcp_file
+  notify: Apply TCP transport settings
+
+# Also repair runtime drift if the persistent file was already installed.
+- name: Read current TCP loss recovery settings
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/sysctl
+      - -n
+      - net.ipv4.tcp_sack
+      - net.ipv4.tcp_dsack
+      - net.ipv4.tcp_timestamps
+      - net.ipv4.tcp_abort_on_overflow
+  register: networking_tcp_settings
+  changed_when: false
+  check_mode: false
+
+- name: Apply only the managed TCP sysctls when runtime values differ
+  ansible.builtin.command:
+    argv: [/usr/bin/sysctl, --load, /etc/sysctl.d/zz-tcp-transport.conf]
+  when:
+    - not ansible_check_mode
+    - not networking_tcp_file.changed
+    - networking_tcp_settings.stdout_lines != ['1', '1', '1', '0']
+  changed_when: true

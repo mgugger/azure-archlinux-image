@@ -3,6 +3,10 @@
   ansible.builtin.systemd:
     daemon_reload: true
 
+- name: Update Open WebUI gateway CA trust
+  ansible.builtin.command:
+    argv: [/usr/bin/update-ca-trust]
+
 - name: Restart Open WebUI
   ansible.builtin.systemd:
     name: open-webui.service

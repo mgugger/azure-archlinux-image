@@ -13,4 +13,4 @@ bifrost_proxy_domains:
   - api.openai.com
   - api.anthropic.com
   - generativelanguage.googleapis.com
-  - mdgcorpfoundry.services.ai.azure.com
+# Add deployment-specific provider hosts via an external private vars file.

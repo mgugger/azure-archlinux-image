@@ -17,6 +17,25 @@ table inet filter {
   chain input {
     type filter hook input priority filter; policy drop;
 
+    # Local services reach this VM's overlay addresses through lo, not wt0.
+    # Keep this before the guard without permitting traffic from other NICs.
+    iifname "lo" accept
+
+    # Keep the proxy off WAN and other NICs, even if a service adds broad accepts.
+    iifname != { {{ (['lo', 'podman1'] + tinyproxy_netbird_interfaces) | unique | map('to_json') | join(', ') }} } tcp dport {{ tinyproxy_port }} drop comment "ansible-tinyproxy-ingress"
+{% for interface in tinyproxy_netbird_interfaces %}
+{% for client in tinyproxy_netbird_allowed_clients %}
+    iifname {{ interface | to_json }} {{ 'ip6' if ':' in client else 'ip' }} saddr {{ client }} tcp dport {{ tinyproxy_port }} accept comment "ansible-tinyproxy-netbird"
+{% endfor %}
+{% endfor %}
+
+    # Before conntrack and service snippets: even an existing connection or a
+    # broad VPN accept rule must not expose internal Caddy on another interface.
+{% for address in caddy_internal_bind_addresses %}
+    iifname != {{ caddy_netbird_interface | to_json }} {{ 'ip6' if ':' in address else 'ip' }} daddr {{ address }} tcp dport { 80, 443 } drop comment "ansible-caddy-internal-tcp"
+    iifname != {{ caddy_netbird_interface | to_json }} {{ 'ip6' if ':' in address else 'ip' }} daddr {{ address }} udp dport 443 drop comment "ansible-caddy-internal-udp"
+{% endfor %}
+
     ct state { established, related } accept
     ct state invalid drop
 

@@ -1,0 +1,20 @@
+---
+- name: Validate tinyproxy NetBird access configuration
+  ansible.builtin.assert:
+    that:
+      - tinyproxy_port | int > 1024
+      - tinyproxy_port | int < 65536
+      - tinyproxy_netbird_interfaces | length > 0
+      - tinyproxy_netbird_allowed_clients | length > 0
+      - tinyproxy_netbird_interfaces | select('match', '^[a-zA-Z0-9_-]{1,15}$') | list | length == tinyproxy_netbird_interfaces | length
+      - tinyproxy_netbird_allowed_clients | select('match', '^[0-9a-fA-F:./]+$') | list | length == tinyproxy_netbird_allowed_clients | length
+
+- name: Deploy tinyproxy configuration
+  ansible.builtin.template:
+    src: tinyproxy.conf.j2
+    dest: /etc/tinyproxy/tinyproxy.conf
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+  notify: Restart tinyproxy

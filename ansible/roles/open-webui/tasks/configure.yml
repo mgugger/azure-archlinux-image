@@ -1,0 +1,23 @@
+---
+# Can also be applied with tasks_from: configure without reinstalling the app.
+- name: Trust the private gateway CA on the Open WebUI VM
+  ansible.builtin.copy:
+    src: "{{ open_webui_gateway_ca_file }}"
+    remote_src: true
+    dest: /etc/ca-certificates/trust-source/anchors/open-webui-gateway.crt
+    owner: root
+    group: root
+    mode: '0644'
+  when: open_webui_gateway_ca_file | length > 0
+  notify:
+    - Update Open WebUI gateway CA trust
+    - Restart Open WebUI
+
+- name: Configure Open WebUI environment
+  ansible.builtin.template:
+    src: environment.j2
+    dest: /etc/open-webui/environment
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart Open WebUI

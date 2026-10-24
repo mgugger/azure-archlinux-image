@@ -1,0 +1,41 @@
+[Unit]
+Description=File Browser for OneDrive
+Wants=network-online.target
+After=network-online.target {{ filebrowser_mounts | map(attribute='service') | unique | join(' ') }}
+BindsTo={{ filebrowser_mounts | map(attribute='service') | unique | join(' ') }}
+PartOf={{ filebrowser_mounts | map(attribute='service') | unique | join(' ') }}
+RequiresMountsFor={{ filebrowser_mounts | map(attribute='path') | join(' ') }}
+StartLimitIntervalSec=0
+StopWhenUnneeded=yes
+
+[Service]
+Type=simple
+User=filebrowser
+Group=filebrowser
+WorkingDirectory={{ filebrowser_state_dir }}
+{% for mount in filebrowser_mounts %}
+ExecStartPre=/usr/bin/mountpoint -q {{ mount.path }}
+ExecStartPre=/usr/bin/mountpoint -q {{ filebrowser_root }}/{{ mount.name }}
+{% endfor %}
+# Explicit security-sensitive flags take precedence over saved database settings.
+ExecStart=/usr/bin/filebrowser --config {{ filebrowser_config_dir }}/filebrowser.json --database {{ filebrowser_state_dir }}/filebrowser.db --root {{ filebrowser_root }} --address 127.0.0.1 --port {{ filebrowser_backend_port }} --disableExec=true
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths={{ filebrowser_state_dir }}
+# Bind only the selected cloud mounts into this service's private namespace.
+{% for mount in filebrowser_mounts %}
+BindPaths={{ mount.path }}:{{ filebrowser_root }}/{{ mount.name }}
+{% endfor %}
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+

@@ -1,0 +1,13 @@
+http://{{ filebrowser_domain }} {
+    bind {{ caddy_internal_bind_addresses | default(['100.64.0.10', 'fd00::10']) | join(' ') }}
+    redir https://{{ filebrowser_domain }}{uri} permanent
+}
+https://{{ filebrowser_domain }} {
+    bind {{ caddy_internal_bind_addresses | default(['100.64.0.10', 'fd00::10']) | join(' ') }}
+    tls internal
+    reverse_proxy 127.0.0.1:{{ filebrowser_port }} {
+        transport http {
+            keepalive off
+        }
+    }
+}

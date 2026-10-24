@@ -113,3 +113,6 @@
     name: "{{ jellyfin_service_name }}"
     enabled: true
     state: started
+
+- name: Apply music artwork and background concurrency settings
+  ansible.builtin.include_tasks: settings.yml

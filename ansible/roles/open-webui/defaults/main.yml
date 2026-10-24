@@ -6,13 +6,16 @@ open_webui_bifrost_url: "http://127.0.0.1:{{ bifrost_port | default(8086) }}/ope
 open_webui_admin_email: "admin@{{ open_webui_domain }}"
 open_webui_data_dir: /var/lib/open-webui
 open_webui_proxy_url: http://127.0.0.1:8888
+# The gateway hostname is added automatically, including for remote VMs.
+open_webui_no_proxy: "{{ networking_hardening_no_proxy | default('localhost,127.0.0.1,::1,100.64.0.0/10,.netbird.selfhosted') }}"
+# Optional public CA certificate already provisioned on this VM. For a remote
+# Caddy VM, securely transfer its root.crt here first (never its private key).
+open_webui_gateway_ca_file: ''
+open_webui_ca_bundle: /etc/ssl/cert.pem
 open_webui_caddyfile: /etc/caddy/Caddyfile
+open_webui_caddy_site_file: /etc/caddy/sites/internal/open-webui.caddy
 open_webui_restic_files_path: /etc/restic/root.files
 open_webui_proxy_domains:
-  - acme-v02.api.letsencrypt.org
-  - acme-staging-v02.api.letsencrypt.org
-  - acme.zerossl.com
-  - api.zerossl.com
   - aur.archlinux.org
   - github.com
   - "*.github.com"

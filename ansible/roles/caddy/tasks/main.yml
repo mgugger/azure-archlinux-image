@@ -1,4 +1,23 @@
 ---
+- name: Require an explicitly configured public hostname
+  ansible.builtin.assert:
+    that:
+      - caddy_public_domain is match('^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?[.])+[a-zA-Z]{2,63}$')
+      - caddy_public_domain != 'example.com'
+      - not caddy_public_domain.endswith('.example.com')
+      - caddy_public_bind_addresses | length > 0
+      - caddy_internal_bind_addresses | length > 0
+      - caddy_public_bind_addresses | intersect(caddy_internal_bind_addresses) | length == 0
+      - "'0.0.0.0' not in caddy_public_bind_addresses + caddy_internal_bind_addresses"
+      - "'::' not in caddy_public_bind_addresses + caddy_internal_bind_addresses"
+    fail_msg: Supply real host settings through AZURE_ARCHLINUX_HOST_VARS or an external -e @vars-file; repository defaults are examples only.
+
+- name: Keep additional internal hostnames distinct from the shared primary site
+  ansible.builtin.assert:
+    that: item.domain != caddy_public_domain
+    fail_msg: The primary hostname already serves Vaultwarden and Trilium on NetBird with its public certificate; do not duplicate it in caddy_internal_sites.
+  loop: "{{ caddy_internal_sites }}"
+
 - name: Install caddy
   community.general.pacman:
     name: caddy
@@ -54,6 +73,15 @@
     - /var/lib/caddy
     - /var/log/caddy
 
+- name: Allow Caddy's public ACME issuer through the egress proxy
+  ansible.builtin.blockinfile:
+    path: /etc/tinyproxy/filter
+    marker: '# {mark} ANSIBLE CADDY ACME'
+    block: |
+      acme-v02.api.letsencrypt.org
+      acme-staging-v02.api.letsencrypt.org
+  notify: Restart tinyproxy for Caddy
+
 - name: Configure caddy service proxy environment
   ansible.builtin.copy:
     src: http_proxy.conf
@@ -87,51 +115,90 @@
     - Reload systemd daemon
     - Restart caddy
 
-- name: Check whether caddy config already exists
-  ansible.builtin.stat:
-    path: /etc/caddy/Caddyfile
-  register: caddyfile_stat
+- name: Ensure separated Caddy site directories exist
+  ansible.builtin.file:
+    path: "/etc/caddy/sites/{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop: [public, internal]
 
-- name: Check whether caddy config backup exists
-  ansible.builtin.stat:
-    path: /etc/caddy/Caddyfile.bak
-  register: caddyfile_backup_stat
+# Fail closed before replacing any legacy public application routes. This also
+# applies the interface restriction before starting the internal TLS listener.
+- name: Require the internal HTTPS firewall guard
+  ansible.builtin.command:
+    argv: [/usr/bin/nft, list, chain, inet, filter, input]
+  register: caddy_firewall
+  changed_when: false
+  check_mode: false
 
-- name: Write default Caddyfile only when missing
-  ansible.builtin.copy:
+- name: Verify the live firewall restricts internal HTTPS to NetBird
+  ansible.builtin.assert:
+    that:
+      - >-
+        ('iifname != "' ~ caddy_netbird_interface ~ '" ' ~ ('ip6' if ':' in item else 'ip') ~ ' daddr ' ~ item ~ ' tcp dport { 80, 443 } drop comment "ansible-caddy-internal-tcp"') in caddy_firewall.stdout
+      - >-
+        ('iifname != "' ~ caddy_netbird_interface ~ '" ' ~ ('ip6' if ':' in item else 'ip') ~ ' daddr ' ~ item ~ ' udp dport 443 drop comment "ansible-caddy-internal-udp"') in caddy_firewall.stdout
+    fail_msg: Apply networking-hardening before caddy (including its handlers).
+  loop: "{{ caddy_internal_bind_addresses }}"
+
+- name: Read nonlocal bind settings before configuring address-bound sockets
+  ansible.builtin.command:
+    argv: [/usr/bin/sysctl, -n, net.ipv4.ip_nonlocal_bind, net.ipv6.ip_nonlocal_bind]
+  register: caddy_nonlocal_bind
+  changed_when: false
+  check_mode: false
+
+- name: Require nonlocal binding to avoid a NetBird bootstrap dependency
+  ansible.builtin.assert:
+    that: caddy_nonlocal_bind.stdout_lines == ['1', '1']
+    fail_msg: Apply networking-hardening before caddy to permit startup before wt0 exists.
+
+# Stage every fragment before the single main-config validation/restart. Otherwise
+# an old wildcard listener can shadow the new per-address virtual hosts.
+- name: Stage public NetBird listener configuration
+  ansible.builtin.import_role:
+    name: netbird
+    tasks_from: caddy
+
+- name: Stage internal Open WebUI listener configuration
+  ansible.builtin.import_role:
+    name: open-webui
+    tasks_from: caddy
+
+- name: Manage separated public and internal Caddy configuration
+  ansible.builtin.template:
+    src: Caddyfile.j2
     dest: /etc/caddy/Caddyfile
     owner: root
     group: root
     mode: '0644'
-    force: false
-    content: |
-      # Replace domain with the FQDN during cloud-init
-      {{ caddy_default_site_domain }} {
-        @insecureadmin {
-          not remote_ip 192.168.0.0/16 172.16.0.0/12 10.0.0.0/8
-          path /admin*
-        }
-        respond @insecureadmin "Access Denied" 403
-
-        reverse_proxy /admin/* localhost:9090 {
-          transport http {
-            tls_insecure_skip_verify
-          }
-        }
-      }
-  notify: Restart caddy
-  when: not caddyfile_stat.stat.exists and not caddyfile_backup_stat.stat.exists
-
-- name: Keep Caddy internal-access matchers IPv4 and IPv6 capable
-  ansible.builtin.replace:
-    path: /etc/caddy/Caddyfile
-    regexp: '^(\s*not remote_ip (?=[^\n]*100\.64\.0\.0/10)(?![^\n]*fc00::/7)[^\n]+)$'
-    replace: '\1 fc00::/7'
+    backup: true
     validate: /usr/bin/caddy validate --adapter caddyfile --config %s
   notify: Restart caddy
+
+- name: Apply Caddy configuration before exporting its internal CA
+  ansible.builtin.meta: flush_handlers
 
 - name: Enable and start caddy
   ansible.builtin.systemd:
     name: "{{ caddy_service_name }}"
     enabled: true
     state: started
+
+- name: Wait for Caddy to generate or load the persistent internal CA
+  ansible.builtin.wait_for:
+    path: "{{ caddy_internal_ca_root }}"
+    timeout: 30
+  when: not ansible_check_mode
+
+- name: Export the public internal CA certificate for NetBird clients
+  ansible.builtin.copy:
+    src: "{{ caddy_internal_ca_root }}"
+    dest: /etc/caddy/internal-root.crt
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0644'
+  when: not ansible_check_mode

@@ -12,4 +12,24 @@
   ansible.builtin.systemd:
     name: "{{ netbird_client_service_name }}"
     state: restarted
-  when: not ansible_check_mode or netbird_client_package_query.rc == 0
+  async: 45
+  poll: 0
+  register: netbird_client_restart
+  when: not ansible_check_mode
+
+- name: Reconnect after restarting the NetBird SSH transport
+  listen: Restart NetBird client
+  ansible.builtin.wait_for_connection:
+    delay: 5
+    timeout: 180
+  when: not ansible_check_mode
+
+- name: Verify the asynchronous NetBird client restart succeeded
+  listen: Restart NetBird client
+  ansible.builtin.async_status:
+    jid: "{{ netbird_client_restart.ansible_job_id }}"
+  register: netbird_client_restart_result
+  until: netbird_client_restart_result.finished
+  retries: 20
+  delay: 2
+  when: not ansible_check_mode

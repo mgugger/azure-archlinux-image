@@ -16,4 +16,3 @@ netbird_client_proxy_domains:
   - aur.archlinux.org
   - github.com
   - "*.githubusercontent.com"
-  - "{{ netbird_client_management_url | urlsplit('hostname') }}"

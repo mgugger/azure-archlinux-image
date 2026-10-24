@@ -1,0 +1,142 @@
+# Ansible owns this file. Previous configuration is saved by template backup.
+{
+    # Redirects are explicit so each HTTP listener has the correct bind address.
+    email {{ caddy_acme_email }}
+    # One public issuer policy lets the primary hostname share its certificate
+    # across listeners without creating duplicate per-site automation policies.
+    cert_issuer acme {
+        dir https://acme-v02.api.letsencrypt.org/directory
+    }
+    auto_https disable_redirects
+    skip_install_trust
+    metrics
+    servers {
+        timeouts {
+            read_body_idle {{ caddy_netbird_idle_timeout }}
+            write_idle {{ caddy_netbird_idle_timeout }}
+        }
+    }
+}
+
+# One backend definition for Vaultwarden on both WAN and NetBird listeners.
+(vaultwarden_backend) {
+    encode gzip
+    header {
+        Strict-Transport-Security "max-age=31536000;"
+        X-Content-Type-Options nosniff
+        X-Frame-Options SAMEORIGIN
+        X-Robots-Tag none
+        -Server
+    }
+    reverse_proxy 127.0.0.1:{{ vaultwarden_activation_port | default(8000) }} {
+        transport http {
+            keepalive off
+        }
+        header_up X-Real-IP {remote_host}
+    }
+}
+
+# Only public sites are imported here; no catch-all public application routes.
+import /etc/caddy/sites/public/*.caddy
+
+# Unknown Host headers must not get Caddy's implicit empty 200 response.
+http://:80 {
+    bind {{ caddy_public_bind_addresses | join(' ') }}
+    respond 404
+}
+https://:443 {
+    bind {{ caddy_public_bind_addresses | join(' ') }}
+    respond 404
+}
+http://:80 {
+    bind {{ caddy_internal_bind_addresses | join(' ') }}
+    respond 404
+}
+https://:443 {
+    bind {{ caddy_internal_bind_addresses | join(' ') }}
+    respond 404
+}
+
+http://{{ caddy_public_domain }} {
+    bind {{ caddy_public_bind_addresses | join(' ') }}
+    redir https://{{ caddy_public_domain }}{uri} permanent
+}
+https://{{ caddy_public_domain }} {
+    bind {{ caddy_public_bind_addresses | join(' ') }}
+    # Administration is available only through the internal listener.
+    handle /vault/admin* {
+        respond 403
+    }
+    # Preserve the prefix: Vaultwarden DOMAIN includes /vault.
+    handle {{ caddy_vaultwarden_path }} {
+        import vaultwarden_backend
+    }
+    respond 404
+}
+
+# Separate sockets on the same standard ports, protected by ingress-interface rules.
+# The shared primary hostname uses the SAME public certificate on both listeners.
+# Vaultwarden stays at one URL; Trilium and Vaultwarden admin are private routes.
+http://{{ caddy_public_domain }} {
+    bind {{ caddy_internal_bind_addresses | join(' ') }}
+    redir https://{{ caddy_public_domain }}{uri} permanent
+}
+https://{{ caddy_public_domain }} {
+    bind {{ caddy_internal_bind_addresses | join(' ') }}
+    handle {{ caddy_vaultwarden_path }} {
+        import vaultwarden_backend
+    }
+    handle /note/* {
+        uri strip_prefix /note
+        reverse_proxy 127.0.0.1:{{ trilium_next_server_activation_port | default(8080) }} {
+            transport http {
+                keepalive off
+            }
+        }
+    }
+    respond 404
+}
+
+{% for site in caddy_internal_sites %}
+http://{{ site.domain }} {
+    bind {{ caddy_internal_bind_addresses | join(' ') }}
+    redir https://{{ site.domain }}{uri} permanent
+}
+https://{{ site.domain }} {
+    bind {{ caddy_internal_bind_addresses | join(' ') }}
+    tls internal
+{% if caddy_jellyfin_disable_artwork and site.upstream | default('') == caddy_jellyfin_upstream %}
+    # Prevent indexed artwork from fetching originals through the media mount.
+    @jellyfinArtwork {
+        method GET HEAD
+        path_regexp jellyfinArtwork (?i)(/images(/|$)|^/branding/splashscreen$)
+    }
+    handle @jellyfinArtwork {
+        header Cache-Control "private, max-age=300"
+        respond "" 204
+    }
+{% endif %}
+{% for route in site.routes | default([site]) %}
+    handle {{ route.path | default('') }} {
+{% if route.strip_prefix is defined %}
+        uri strip_prefix {{ route.strip_prefix }}
+{% endif %}
+{% if route.root is defined %}
+        root * {{ route.root }}
+        file_server
+{% else %}
+        reverse_proxy {{ route.upstream }} {
+{% if route.socket_activation | default(false) %}
+            transport http {
+                keepalive off
+            }
+{% endif %}
+        }
+{% endif %}
+    }
+{% endfor %}
+    respond 404
+}
+{% endfor %}
+
+import /etc/caddy/sites/internal/*.caddy

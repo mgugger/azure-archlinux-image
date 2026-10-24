@@ -10,6 +10,12 @@
   connection: ssh
   become: true
   pre_tasks:
+    - name: Load private host configuration from outside the repository
+      ansible.builtin.include_vars:
+        file: "{{ lookup('ansible.builtin.env', 'AZURE_ARCHLINUX_HOST_VARS') }}"
+      when: lookup('ansible.builtin.env', 'AZURE_ARCHLINUX_HOST_VARS') | length > 0
+      tags: always
+
     - name: Load local application secrets
       ansible.builtin.include_vars:
         file: "{{ playbook_dir }}/secrets/apps.local.yml"
@@ -24,8 +30,8 @@
   roles:
     - networking-hardening
     #- snapper
-    #- restic
-    #- caddy
+    - { role: restic, tags: [restic] }
+    - { role: caddy, tags: [caddy] }
     - { role: vaultwarden, tags: [apps, vaultwarden] }
     # - grafana-alloy
     #- jellyfin
@@ -39,3 +45,4 @@
     - { role: netbird-client, tags: [apps, netbird-client] }
     - { role: bifrost, tags: [apps, bifrost] }
     - { role: open-webui, tags: [apps, open-webui] }
+    - { role: filebrowser, tags: [apps, filebrowser] }

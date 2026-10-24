@@ -7,7 +7,7 @@ papra_tessdata_dir: /usr/share/tessdata
 papra_ocr_languages:
   - eng
 papra_trusted_origins: https://docs.example.com
-papra_app_base_url: http://docs.example.com
+papra_app_base_url: https://docs.example.com
 papra_auth_secret: ""
 papra_document_encryption_keys: ""
 papra_environment_file: /etc/papra/papra.env

@@ -13,7 +13,7 @@ import yaml
 ANSIBLE_DIR = Path(__file__).resolve().parents[1]
 ROLES_DIR = ANSIBLE_DIR / "roles"
 APP_ROLES = ("rclone-onedrive", "immich", "papra", "netbird", "netbird-client",
-             "bifrost", "open-webui")
+             "bifrost", "open-webui", "filebrowser", "caddy", "jellyfin")
 
 
 def load_yaml(path):
@@ -35,6 +35,11 @@ def render(role, template, **overrides):
         trim_blocks=True, lstrip_blocks=True,
     )
     environment.filters.update(FilterModule().filters())
+    from ansible.plugins.filter.urlsplit import FilterModule as URLFilters
+    environment.filters.update(URLFilters().filters())
+    # Plain Jinja tests use StrictUndefined, not Ansible's UndefinedMarker.
+    from jinja2.filters import do_default
+    environment.filters['default'] = do_default
     values = defaults(role)
     values.update(overrides)
     source = (ROLES_DIR / role / "templates" / template).read_text()
@@ -61,6 +66,9 @@ class AppRolesTests(unittest.TestCase):
                     tasks.extend(task.get("always", []))
                 handlers = load_yaml(ROLES_DIR / role / "handlers/main.yml")
                 handler_names = {handler["name"] for handler in handlers}
+                for handler in handlers:
+                    listeners = handler.get('listen', [])
+                    handler_names.update([listeners] if isinstance(listeners, str) else listeners)
                 for task in tasks:
                     notifications = task.get("notify", [])
                     if isinstance(notifications, str):
@@ -79,7 +87,9 @@ class AppRolesTests(unittest.TestCase):
         compose = yaml.safe_load(render("immich", "docker-compose.yml.j2"))
         services = compose["services"]
         self.assertEqual(len(services), 4)
-        self.assertEqual(services["immich-server"]["volumes"], ["${UPLOAD_LOCATION}:/data"])
+        self.assertEqual(services["immich-server"]["volumes"], [
+            "${UPLOAD_LOCATION}:/data", "/var/lib/immich-thumbs:/data/thumbs",
+        ])
         self.assertEqual(services["database"]["volumes"], [
             "${DB_DATA_LOCATION}:/var/lib/postgresql/data",
         ])
@@ -92,9 +102,37 @@ class AppRolesTests(unittest.TestCase):
     def test_immich_service_requires_mounted_media(self):
         service = unit(render("immich", "immich-compose.service.j2"))
         self.assertEqual(service["Unit"]["Requires"], "rclone-media.service")
-        self.assertEqual(service["Service"]["ExecStartPre"], "/usr/bin/mountpoint -q /mnt/media")
+        self.assertEqual(service["Unit"]["RequiresMountsFor"], "/var/lib/immich-thumbs")
+        self.assertEqual(service["Service"]["ExecStartPre"],
+                         "/usr/bin/test -f /var/lib/immich-thumbs/.immich")
+        self.assertIn("ExecStartPre=/usr/bin/mountpoint -q /mnt/media\n",
+                      render("immich", "immich-compose.service.j2"))
         self.assertEqual(service["Service"]["Type"], "oneshot")
         self.assertEqual(service["Service"]["ExecStop"], "/usr/bin/podman compose down")
+
+    def test_immich_local_thumbnails_are_guarded_and_backed_up(self):
+        tasks = load_yaml(ROLES_DIR / 'immich/tasks/main.yml')
+        prepare = next(i for i, t in enumerate(tasks)
+                       if t.get('ansible.builtin.include_tasks') == 'local-thumbs.yml')
+        compose = next(i for i, t in enumerate(tasks)
+                       if t.get('ansible.builtin.template', {}).get('src') == 'docker-compose.yml.j2')
+        self.assertLess(prepare, compose)
+        local = load_yaml(ROLES_DIR / 'immich/tasks/local-thumbs.yml')
+        guard = next(t for t in local if t['name'] == 'Require explicit migration of existing thumbnails')
+        env = Environment(undefined=StrictUndefined)
+        condition = env.compile_expression(guard['ansible.builtin.assert']['that'][0])
+        for restored, remote, expected in [(False, True, False), (True, True, True),
+                                            (False, False, True)]:
+            self.assertEqual(bool(condition(
+                immich_local_thumbs_marker={'stat': {'exists': restored}},
+                immich_remote_thumbs_marker={'stat': {'exists': remote}})), expected)
+        marker = next(t['ansible.builtin.copy'] for t in local if 'ansible.builtin.copy' in t)
+        self.assertIs(marker['force'], False)
+        registration = next(t for t in tasks if t.get('ansible.builtin.lineinfile'))
+        self.assertIn('{{ immich_thumbs_location }}', registration['loop'])
+        text = render('immich', 'docker-compose.yml.j2', immich_thumbs_location='/srv/photos/thumbs')
+        self.assertIn('/srv/photos/thumbs:/data/thumbs', text)
+        self.assertNotIn('/mnt/arch-var', text)
 
     def test_immich_environment_escaping(self):
         text = render("immich", "immich.env.j2", immich_db_password="a$b#c'd\\e")
@@ -174,6 +212,31 @@ class AppRolesTests(unittest.TestCase):
         self.assertIn(rule, input_chain)
         self.assertNotIn(rule, rest)
 
+    def test_tinyproxy_allows_netbird_but_blocks_other_interfaces_first(self):
+        config = render('networking-hardening', 'tinyproxy.conf.j2')
+        for client in ('127.0.0.1', '::1', '10.89.0.0/24', '100.64.0.0/10'):
+            self.assertIn(f'Allow {client}\n', config)
+        self.assertIn('FilterDefaultDeny Yes', config)
+        firewall = render('networking-hardening', 'nftables.conf.j2')
+        guard = 'iifname != { "lo", "podman1", "wt0" } tcp dport 8888 drop'
+        self.assertIn(guard, firewall)
+        self.assertLess(firewall.index(guard), firewall.index('ct state'))
+        self.assertLess(firewall.index(guard), firewall.index('include '))
+        self.assertIn('iifname "wt0" ip saddr 100.64.0.0/10 tcp dport 8888 accept', firewall)
+
+    def test_tinyproxy_supports_custom_interfaces_clients_and_port(self):
+        values = dict(tinyproxy_netbird_interfaces=['nb0', 'nb1'],
+                      tinyproxy_netbird_allowed_clients=['100.64.1.2/32', 'fd01::/64'],
+                      tinyproxy_port=8890)
+        config = render('networking-hardening', 'tinyproxy.conf.j2', **values)
+        self.assertIn('Port 8890\n', config)
+        self.assertIn('Allow 100.64.1.2/32\n', config)
+        self.assertIn('Allow fd01::/64\n', config)
+        self.assertNotIn('Allow 100.64.0.0/10\n', config)
+        firewall = render('networking-hardening', 'nftables.conf.j2', **values)
+        self.assertIn('iifname != { "lo", "podman1", "nb0", "nb1" } tcp dport 8890 drop', firewall)
+        self.assertIn('iifname "nb1" ip6 saddr fd01::/64 tcp dport 8890 accept', firewall)
+
 
 class NetBirdRoleTests(unittest.TestCase):
     def test_server_config_uses_embedded_idp_and_loopback_backend(self):
@@ -244,6 +307,9 @@ class NetBirdRoleTests(unittest.TestCase):
         secrets = next(task["ansible.builtin.assert"]["that"] for task in tasks
                        if task["name"] == "Require persistent NetBird secrets or explicit staging")
         values = defaults("netbird")
+        # Deployment requires an explicit hostname, never the repository example.
+        self.assertFalse(all(environment.compile_expression(c)(values) for c in validation))
+        values['netbird_domain'] = 'netbird.example.net'
         values["netbird_secrets_ready"] = readiness(values)
         self.assertTrue(all(environment.compile_expression(c)(values) for c in validation))
         self.assertFalse(all(environment.compile_expression(c)(values) for c in secrets))
@@ -396,6 +462,27 @@ class NetBirdRoleTests(unittest.TestCase):
 
 
 class NetBirdClientRoleTests(unittest.TestCase):
+    def test_daemon_never_inherits_http_proxy_settings(self):
+        text = render("netbird-client", "client.conf.j2")
+        self.assertIn("EnvironmentFile=\n", text)
+        self.assertEqual(unit(text)["Service"]["UnsetEnvironment"].split(),
+                         ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                          "http_proxy", "https_proxy", "all_proxy"])
+        self.assertNotIn('Environment="HTTP_PROXY=', text)
+        self.assertNotIn('Environment="HTTPS_PROXY=', text)
+        self.assertEqual(defaults("netbird-client")["netbird_client_proxy_domains"],
+                         ["aur.archlinux.org", "github.com", "*.githubusercontent.com"])
+
+    def test_restart_reconnects_before_verifying_async_result(self):
+        handlers = load_yaml(ROLES_DIR / "netbird-client/handlers/main.yml")
+        restart = next(t for t in handlers if t["name"] == "Restart NetBird client")
+        self.assertEqual(restart["poll"], 0)
+        self.assertGreater(restart["async"], 0)
+        listeners = [t for t in handlers if t.get("listen") == "Restart NetBird client"]
+        self.assertIn("ansible.builtin.wait_for_connection", listeners[0])
+        self.assertIn("ansible.builtin.async_status", listeners[1])
+        self.assertEqual(listeners[1]["until"], "netbird_client_restart_result.finished")
+
     def test_client_uses_aur_binary_package_as_unprivileged_builder(self):
         values = defaults("netbird-client")
         self.assertEqual(values["netbird_client_package_name"], "netbird-bin")
@@ -437,6 +524,39 @@ class NetBirdClientRoleTests(unittest.TestCase):
 
 
 class NetBirdHardeningTests(unittest.TestCase):
+    def test_host_proxy_bypasses_netbird_addresses_and_dns(self):
+        bypass = defaults("networking-hardening")["networking_hardening_no_proxy"]
+        self.assertEqual(bypass.split(","),
+                         ["localhost", "127.0.0.1", "::1", "100.64.0.0/10",
+                          ".netbird.selfhosted"])
+        tasks = load_yaml(ROLES_DIR / "networking-hardening/tasks/main.yml")
+        environment = next(t for t in tasks if t["name"] ==
+                           "Set system-wide proxy environment variables")
+        for item in environment["loop"]:
+            if item["key"].lower() == "no_proxy":
+                self.assertEqual(item["value"], "{{ networking_hardening_no_proxy }}")
+        per_unit = next(t for t in tasks if t["name"] ==
+                        "Deploy per-unit systemd proxy environment file")
+        content = per_unit["ansible.builtin.copy"]["content"]
+        for key in ("no_proxy", "NO_PROXY"):
+            self.assertIn(f"{key}={{{{ networking_hardening_no_proxy }}}}\n", content)
+        self.assertEqual(per_unit["notify"], "Restart running proxy consumers")
+
+    def test_overlay_output_is_interface_scoped_and_has_live_migration(self):
+        text = render("netbird-client", "netbird-client-output.nft.j2",
+                      netbird_client_interface="nb0")
+        rule = ('oifname "nb0" counter accept comment '
+                '"ansible-netbird-client-overlay-output"')
+        self.assertIn(rule, text)
+        tasks = load_yaml(ROLES_DIR / "netbird-client/tasks/firewall.yml")
+        task = next(t for t in tasks if t["name"] ==
+                    "Allow direct NetBird overlay traffic in the live output chain")
+        self.assertIn("{{ netbird_client_interface }}",
+                      task["ansible.builtin.command"]["argv"])
+        condition = Environment().compile_expression(task["when"])
+        self.assertFalse(condition(netbird_client_live_output=rule))
+        self.assertTrue(condition(netbird_client_live_output=""))
+
     def test_reload_preserves_dynamic_tables_and_includes_service_chains(self):
         text = render("networking-hardening", "nftables.conf.j2")
         self.assertNotIn("flush ruleset", text)
@@ -451,7 +571,8 @@ class NetBirdHardeningTests(unittest.TestCase):
 
     def test_udp_exceptions_are_uid_scoped_or_fixed_kernel_port(self):
         text = render("netbird-client", "netbird-client-output.nft.j2")
-        rules = [line for line in text.splitlines() if line.startswith("oifname")]
+        rules = [line for line in text.splitlines()
+                 if line.startswith('oifname "eth0"')]
         self.assertEqual(len(rules), 3)
         for rule in rules:
             self.assertIn('oifname "eth0" meta skuid ', rule)
@@ -468,24 +589,17 @@ class NetBirdHardeningTests(unittest.TestCase):
         self.assertIn("ct status dnat", forward)
         self.assertIn("ct state established,related", forward)
 
-    def test_caddy_idle_timeout_and_ipv6_fix_do_not_broaden_admin_policy(self):
-        import re
-        tasks = load_yaml(ROLES_DIR / "netbird/tasks/main.yml")
-        timeout = next(t["ansible.builtin.blockinfile"] for t in tasks
-                       if t.get("ansible.builtin.blockinfile", {}).get("marker", "").endswith(
-                           "ANSIBLE NETBIRD GRPC TIMEOUT"))
-        self.assertIn("read_body_idle", timeout["block"])
-        self.assertIn("write_idle", timeout["block"])
-        for role in ("netbird", "caddy"):
-            role_tasks = load_yaml(ROLES_DIR / role / "tasks/main.yml")
-            fix = next(t["ansible.builtin.replace"] for t in role_tasks
-                       if "remote_ip" in t.get("ansible.builtin.replace", {}).get("regexp", ""))
-            admin = "      not remote_ip 10.0.0.0/8 127.0.0.1"
-            self.assertEqual(re.sub(fix["regexp"], fix["replace"], admin), admin)
-            app = "      not remote_ip 10.0.0.0/8 100.64.0.0/10"
-            updated = re.sub(fix["regexp"], fix["replace"], app)
-            self.assertEqual(updated, app + " fc00::/7")
-            self.assertEqual(re.sub(fix["regexp"], fix["replace"], updated), updated)
+    def test_caddy_owns_global_options_and_netbird_owns_only_public_fragment(self):
+        text = render('caddy', 'Caddyfile.j2')
+        self.assertIn('read_body_idle 24h', text)
+        self.assertIn('write_idle 24h', text)
+        self.assertNotIn('remote_ip', text)
+        tasks = load_yaml(ROLES_DIR / 'netbird/tasks/caddy.yml')
+        blocks = [t['ansible.builtin.blockinfile'] for t in tasks
+                  if 'ANSIBLE NETBIRD SITE' in t.get('ansible.builtin.blockinfile', {}).get('marker', '')]
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(blocks[0]['path'], '{{ netbird_caddy_site_file }}')
+        self.assertTrue(blocks[0]['create'])
 
     def test_socket_persistence_and_dns_authorization_are_service_scoped(self):
         tasks = load_yaml(ROLES_DIR / "netbird-client/tasks/main.yml")
@@ -570,7 +684,11 @@ class AiAppRoleTests(unittest.TestCase):
         self.assertIn("ENABLE_SIGNUP=false\n", text)
         self.assertIn("ENABLE_OLLAMA_API=false\n", text)
         self.assertIn("WEBUI_ADMIN_EMAIL=admin@chat.example.com\n", text)
-        self.assertIn("NO_PROXY=localhost,127.0.0.1,::1\n", text)
+        self.assertIn('WEBUI_URL=https://chat.example.com\n', text)
+        self.assertIn('CORS_ALLOW_ORIGIN=https://chat.example.com\n', text)
+        self.assertIn("NO_PROXY=localhost,127.0.0.1,::1,100.64.0.0/10,.netbird.selfhosted\n", text)
+        self.assertIn("SSL_CERT_FILE=/etc/ssl/cert.pem\n", text)
+        self.assertIn("REQUESTS_CA_BUNDLE=/etc/ssl/cert.pem\n", text)
         self.assertIn("UV_TORCH_BACKEND=cpu\n", text)
         self.assertNotIn("UV_INDEX=", text)
         self.assertNotIn("WEBUI_ADMIN_PASSWORD=", text)
@@ -579,34 +697,64 @@ class AiAppRoleTests(unittest.TestCase):
                          open_webui_bifrost_url="http://127.0.0.1:9000/openai/v1")
         self.assertIn("OPENAI_API_BASE_URL=http://127.0.0.1:9000/openai/v1\n", changed)
 
+    def test_open_webui_remote_gateway_bypasses_proxy_and_uses_trusted_ca(self):
+        text = render('open-webui', 'environment.j2',
+                      open_webui_bifrost_url='https://aigw.internal.example.net/openai/v1',
+                      open_webui_no_proxy='localhost,127.0.0.1,.internal.example.net')
+        for key in ('NO_PROXY', 'no_proxy'):
+            self.assertIn(f'{key}=localhost,127.0.0.1,.internal.example.net,aigw.internal.example.net\n', text)
+        self.assertNotIn('SSL_VERIFY=false', text)
+        tasks = load_yaml(ROLES_DIR / 'open-webui/tasks/configure.yml')
+        ca = tasks[0]['ansible.builtin.copy']
+        self.assertTrue(ca['remote_src'])
+        self.assertTrue(ca['dest'].endswith('/anchors/open-webui-gateway.crt'))
+        self.assertIn('Update Open WebUI gateway CA trust', tasks[0]['notify'])
+
+    def test_open_webui_accepts_https_remote_gateway_but_not_cleartext_remote(self):
+        env = Environment()
+        env.filters.update(FilterModule().filters())
+        from ansible.plugins.filter.urlsplit import FilterModule as URLFilters
+        env.filters.update(URLFilters().filters())
+        env.tests.update(TestModule().tests())
+        conditions = load_yaml(ROLES_DIR / 'open-webui/tasks/main.yml')[0]['ansible.builtin.assert']['that']
+        values = defaults('open-webui')
+        values['open_webui_domain'] = 'chat.internal.example.net'
+        for url, valid in [('http://127.0.0.1:8086/openai/v1', True),
+                           ('https://aigw.internal.example.net/openai/v1', True),
+                           ('http://aigw.internal.example.net/openai/v1', False),
+                           ('https://user:pass@aigw.internal.example.net/openai/v1', False)]:
+            values['open_webui_bifrost_url'] = url
+            self.assertEqual(all(env.compile_expression(c)(values) for c in conditions), valid)
+
     def test_caddy_streaming_route_is_validated_and_preserves_other_sites(self):
         text = render("open-webui", "open-webui.Caddyfile.j2")
-        self.assertIn("chat.example.com {", text)
+        self.assertIn("https://chat.example.com {", text)
         self.assertIn("reverse_proxy 127.0.0.1:3000", text)
         self.assertIn("flush_interval -1", text)
         self.assertNotIn("handle_path", text)
-        tasks = load_yaml(ROLES_DIR / "open-webui/tasks/main.yml")
+        tasks = load_yaml(ROLES_DIR / "open-webui/tasks/caddy.yml")
         block = next(task["ansible.builtin.blockinfile"] for task in tasks
                      if "ansible.builtin.blockinfile" in task)
         self.assertIn("caddy validate", block["validate"])
         self.assertEqual(block["marker"], "# {mark} ANSIBLE OPEN WEBUI")
-        self.assertIn("acme.zerossl.com", defaults("open-webui")["open_webui_proxy_domains"])
+        self.assertEqual(block['path'], '{{ open_webui_caddy_site_file }}')
+        self.assertNotIn('acme.zerossl.com', defaults('open-webui')['open_webui_proxy_domains'])
         self.assertIn("getbifrost.ai", defaults("bifrost")["bifrost_proxy_domains"])
-        self.assertIn("mdgcorpfoundry.services.ai.azure.com",
-                      defaults("bifrost")["bifrost_proxy_domains"])
+        provider_hosts = defaults('bifrost')['bifrost_proxy_domains']
+        self.assertFalse(any(host.endswith('.services.ai.azure.com') for host in provider_hosts))
 
-    def test_chat_caddy_restricts_all_paths_to_lan_and_netbird(self):
-        text = render("open-webui", "open-webui.Caddyfile.j2")
-        self.assertIn(
-            "not remote_ip 192.168.0.0/16 172.16.0.0/12 10.0.0.0/8 "
-            "100.64.0.0/10 fc00::/7\n", text,
-        )
-        self.assertIn("path /*\n", text)
-        deny = 'respond @insecureadmin "Access Denied" 403'
-        self.assertIn(deny, text)
-        self.assertLess(text.index(deny), text.index("reverse_proxy"))
-        self.assertNotIn("tls internal", text)
-        self.assertNotIn("X-Forwarded-For", text)
+    def test_chat_caddy_uses_internal_tls_and_interface_guard(self):
+        text = render('open-webui', 'open-webui.Caddyfile.j2')
+        self.assertIn('bind 100.64.0.10 fd00::10', text)
+        self.assertNotIn('8443', text)
+        self.assertIn('tls internal', text)
+        self.assertNotIn('remote_ip', text)
+        firewall = render('networking-hardening', 'nftables.conf.j2')
+        for protocol, ports in [('tcp', '{ 80, 443 }'), ('udp', '443')]:
+            rule = f'iifname != "wt0" ip daddr 100.64.0.10 {protocol} dport {ports} drop'
+            self.assertIn(rule, firewall)
+            self.assertLess(firewall.index(rule), firewall.index('ct state'))
+        self.assertNotIn('X-Forwarded-For', text)
 
     def test_secrets_are_generated_on_target_and_never_replaced(self):
         tasks = load_yaml(ROLES_DIR / "open-webui/tasks/main.yml")

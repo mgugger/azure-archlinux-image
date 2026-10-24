@@ -2,7 +2,15 @@
 wan_interface: eth0
 wireguard_interface: wg0
 tinyproxy_port: 8888
+tinyproxy_listen_address: 0.0.0.0
+tinyproxy_netbird_interfaces: [wt0]
+tinyproxy_netbird_allowed_clients: [100.64.0.0/10]
+tinyproxy_log_level: Notice
+networking_hardening_no_proxy: localhost,127.0.0.1,::1,100.64.0.0/10,.netbird.selfhosted
 networking_hardening_extra_udp_ports: []
+# Shared with the caddy role; override these in inventory, not per-role vars.
+caddy_internal_bind_addresses: [100.64.0.10, 'fd00::10']
+caddy_netbird_interface: wt0
 
 # Mirror quality thresholds applied when fetching the live mirror list
 mirror_min_completion: 1.0   # 100 % sync completion

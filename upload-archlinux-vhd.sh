@@ -4,7 +4,7 @@ set -euo pipefail
 # Upload out/archlinux.vhd to the "archlinux" container in Azure Blob Storage.
 # Required env var: AZURE_STORAGE_ACCOUNT
 
-AZURE_STORAGE_ACCOUNT="${AZURE_STORAGE_ACCOUNT:?Set AZURE_STORAGE_ACCOUNT (e.g. mdgcorpvmimages)}"
+AZURE_STORAGE_ACCOUNT="${AZURE_STORAGE_ACCOUNT:?Set AZURE_STORAGE_ACCOUNT (e.g. examplestorage)}"
 CONTAINER_NAME="archlinux"
 SOURCE_VHD="out/archlinux.vhd"
 BLOB_NAME="archlinux.vhd"

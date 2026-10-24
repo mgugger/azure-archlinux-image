@@ -1,5 +1,7 @@
-# The client uses direct TLS for management/relay because gRPC does not reliably
-# honor HTTP proxy variables. Scope that exception to its dedicated service UID.
+# Overlay traffic goes directly to peers, subject to NetBird's own ACL table.
+oifname {{ netbird_client_interface | to_json }} counter accept comment "ansible-netbird-client-overlay-output"
+# The client uses direct TLS for management/relay, never the HTTP proxy.
+# Scope the WAN exception to its dedicated service UID.
 oifname {{ netbird_client_wan_interface | to_json }} meta skuid {{ netbird_client_user | to_json }} tcp dport 443 counter accept comment "ansible-netbird-client-https"
 # WireGuard packets are emitted by the kernel as UID 0 and remain constrained
 # to the fixed tunnel source port. STUN/ICE and QUIC intentionally use random

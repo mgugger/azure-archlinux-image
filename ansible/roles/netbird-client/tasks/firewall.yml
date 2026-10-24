@@ -126,6 +126,12 @@
   when: '"ansible-netbird-client-https" not in netbird_client_live_output'
   changed_when: true
 
+- name: Allow direct NetBird overlay traffic in the live output chain
+  ansible.builtin.command:
+    argv: [/usr/bin/nft, insert, rule, inet, filter, output, position, "{{ netbird_client_output_drop[0] }}", oifname, "{{ netbird_client_interface }}", counter, accept, comment, '"ansible-netbird-client-overlay-output"']
+  when: '"ansible-netbird-client-overlay-output" not in netbird_client_live_output'
+  changed_when: true
+
 - name: Allow only fixed-port kernel NetBird UDP egress in the live output chain
   ansible.builtin.command:
     argv: [/usr/bin/nft, insert, rule, inet, filter, output, position, "{{ netbird_client_output_drop[0] }}", oifname, "{{ netbird_client_wan_interface }}", meta, skuid, '0', udp, sport, "{{ netbird_client_wireguard_port | string }}", counter, accept, comment, '"ansible-netbird-client"']

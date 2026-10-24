@@ -1,4 +1,14 @@
-{{ netbird_domain }} {
+http://{{ netbird_domain }} {
+    bind {{ caddy_public_bind_addresses | default(['192.0.2.10']) | join(' ') }}
+    redir https://{{ netbird_domain }}{uri} permanent
+}
+https://{{ netbird_domain }} {
+    bind {{ caddy_public_bind_addresses | default(['192.0.2.10']) | join(' ') }}
+    tls {
+        issuer acme {
+            dir https://acme-v02.api.letsencrypt.org/directory
+        }
+    }
     @grpc path /signalexchange.SignalExchange/* /management.ManagementService/* /management.ProxyService/*
     handle @grpc {
         reverse_proxy h2c://{{ netbird_listen_address }}

@@ -104,6 +104,129 @@ az deployment group create \
 
 If the data disk is removed or fails, the VM boots into the squashfs maintenance environment with password-based root login on console only (sshd is masked).
 
+## Public and NetBird-only HTTPS
+
+The `caddy` role now owns `/etc/caddy/Caddyfile` (with a timestamped backup on
+replacement). It replaces the legacy mixed public/private routes rather than
+continuing to patch repeated IP allowlists. Site fragments live under
+`/etc/caddy/sites/public/` and `/etc/caddy/sites/internal/`; NetBird and Open WebUI
+manage their own validated fragments. Keep these directories free of obsolete
+or unreviewed site files.
+
+Only these application endpoints are public, with **Let's Encrypt** certificates:
+
+- `https://netbird.example.com` — NetBird dashboard/API/relay.
+- `https://example.com/vault/` — Vaultwarden, excluding `/vault/admin*`.
+
+All other public main-domain paths return 404; Vaultwarden admin returns 403.
+On the WAN address, HTTP port 80 redirects only the two public hostnames. NetBird's STUN/WireGuard
+transport ports remain separate from the HTTPS application policy.
+
+All sites use standard **HTTP 80 / HTTPS 443**. Public sites bind only to
+`caddy_public_bind_addresses` (normally the WAN NIC's local addresses behind
+Azure NAT, optionally also an existing management-VPN address),
+and private sites bind only to `caddy_internal_bind_addresses` (NetBird IPv4/IPv6
+addresses). No wildcard web sockets mix the two groups. Internal HTTP redirects
+to HTTPS on the same hostname, with no explicit port needed.
+
+nftables drops TCP 80/443 and UDP 443 to the NetBird addresses unless packets
+arrive on `wt0`, before conntrack/service accepts. Binding an IP alone is not an
+ingress-interface restriction on Linux; this guard also blocks access through
+LAN/WAN or the old `wg0`. Private DNS must resolve internal hostnames to the
+configured NetBird addresses, not the public IP.
+
+The networking role enables IPv4/IPv6 `ip_nonlocal_bind` in
+`/etc/sysctl.d/60-caddy-bind.conf`, allowing bound sockets to start before `wt0`
+exists. These are host-wide settings. They avoid a self-hosted bootstrap cycle
+where Caddy would wait for a VPN whose control plane itself needs public Caddy.
+The firewall still enforces ingress restrictions. If the server's addresses
+change, update the private bind-address lists and redeploy firewall and Caddy.
+
+The following URLs are documentation examples, not deployment settings:
+
+| Internal URL | Backend |
+| --- | --- |
+| `https://example.com/note/` | Trilium; `/note` stripped; NetBird only |
+| `https://example.com/vault/` | Vaultwarden; same URL internally and externally |
+| `https://example.com/vault/admin` | Vaultwarden admin; NetBird only |
+| `https://home.example.com/audiobookshelf/` | Audiobookshelf |
+| `https://home.example.com/admin/` | Cockpit |
+| `https://home.example.com/vault/admin` | Vaultwarden admin |
+| `https://home.example.com/` | Existing home page |
+| `https://docs.example.com` | Papra |
+| `https://pics.example.com` | Immich |
+| `https://media.example.com` | Jellyfin |
+| `https://aigw.example.com` | Bifrost |
+| `https://chat.example.com` | Open WebUI |
+
+Configure split DNS in NetBird (or client hosts entries) for these names pointing
+to the server's NetBird IPv4/IPv6 addresses. Public DNS records are not required for
+internal-only names. The primary hostname is served on both WAN and NetBird
+addresses with the **same Let's Encrypt certificate**. `/vault/` works on both;
+`/note/` and `/vault/admin` are routed only on NetBird. Keep Vaultwarden's public
+`DOMAIN` unchanged. Split DNS should resolve the primary name to the NetBird
+address for enrolled clients and to the public address for external clients.
+The existing `home` name remains an internal-CA alias for its private routes.
+
+Additional internal hostnames use `tls internal`; the shared primary hostname
+uses its public certificate even when accessed internally. Caddy generates/renews leaf certificates
+and reuses its persistent CA. The role exports the **public root certificate**
+to `/etc/caddy/internal-root.crt`; install this certificate in each client/browser
+trust store. Never distribute the CA private key. On Arch the CA is under
+`/var/lib/caddy/pki/authorities/local/`. Both `/etc/caddy` and **all of
+`/var/lib/caddy`**, including the CA key, root certificate, intermediate and ACME
+state, are registered in `/etc/restic/root.files`. Restore these paths **before**
+starting Caddy to retain client trust. Existing deployments may already have a CA;
+ensure `/var/lib/caddy` is backed up and protect restic credentials accordingly.
+
+### Private host settings and migration
+
+Repository hostnames and email addresses are reserved examples. Keep real values
+in a private file **outside the repository**, such as
+`$HOME/.config/azure-archlinux-image/host.yml`, with mode `0600`. Either pass
+`-e @/absolute/path/to/host.yml` or export the following before any playbook run:
+
+```bash
+export AZURE_ARCHLINUX_HOST_VARS="$HOME/.config/azure-archlinux-image/host.yml"
+```
+
+The playbook loads that file even for tagged runs. Caddy refuses to deploy the
+example public hostname, preventing an unconfigured run from replacing a real
+site. Include `caddy_public_domain`, `caddy_acme_email`, `caddy_internal_sites`,
+`netbird_domain`, `netbird_client_management_url`, and `open_webui_domain` in your
+private vars. Also set application base URLs/trusted origins and deployment-specific
+`bifrost_proxy_domains` there when applicable. Never commit the private file.
+Review `ansible/roles/caddy/defaults/main.yml` for the full site structure. Set
+`caddy_public_bind_addresses`, `caddy_internal_bind_addresses`, and
+`caddy_netbird_interface` in the private vars file; networking-hardening and Caddy
+must use the same NetBird addresses. Use explicit, disjoint local IP lists, never
+wildcard addresses or the Azure NAT public IP. Do not add the shared primary
+hostname to `caddy_internal_sites`: its internal Vaultwarden/Trilium routes are
+already managed separately with the public certificate. Existing application data/secrets
+are not replaced. Caddy's ACME egress allowlist is now managed by its own role.
+
+Apply firewall, backup registration, and **both** site-fragment roles together:
+
+```bash
+env LANG=C.UTF-8 LC_ALL=C.UTF-8 ansible-playbook \
+  -i '192.0.2.10,' -u operator ansible/local.yml \
+  --tags firewall,restic,caddy,netbird,open-webui
+```
+
+The firewall is applied first, and Caddy refuses to proceed without the live
+interface guard. A first-migration `--check` cannot satisfy this live prerequisite
+before the firewall has actually been applied. Caddy stages both app fragments
+before validating and activating the complete listener configuration, avoiding
+mixed wildcard/per-address listeners during migration. Allow a short interruption
+while Caddy and any changed application services restart. `restic` and `caddy`
+are enabled in the default playbook before the application roles.
+
+Verify public Vaultwarden/NetBird from outside the VPN, and verify internal URLs
+with the trusted CA from a NetBird peer. Requests for private apps on the WAN
+listener return 404. Connections to the NetBird web addresses via another interface
+must fail. Only standard web ports need NSG rules; backend ports stay off the
+public firewall. Enable any optional backend roles separately as needed.
+
 ## Trilium on-demand activation
 
 The `trilium-next-server` role enables a loopback systemd socket on port **8080**
@@ -116,8 +239,7 @@ After **10 minutes without open connections**, the proxy exits and
 The role validates and updates the existing plain Caddy directive
 `reverse_proxy * 127.0.0.1:8080` to disable upstream keep-alive for this route only.
 It preserves other routes and backs up Caddy's configuration before changing it.
-Restore the existing Caddy sites before applying this role; it does not create a
-new Trilium site. Persistent browser/WebSocket or sync connections can keep
+Apply the `caddy` role first; it creates the internal Trilium route. Persistent browser/WebSocket or sync connections can keep
 Trilium awake, and scheduled scripts do not run while it is stopped. This is
 connection-idle activation, not application-aware background-job management.
 
@@ -128,7 +250,7 @@ updating the existing Caddy route. Apply only this role with:
 
 ```bash
 env LANG=C.UTF-8 LC_ALL=C.UTF-8 ansible-playbook \
-  -i '192.168.8.0,' -u example ansible/local.yml --tags trilium-next-server
+  -i '192.0.2.10,' -u operator ansible/local.yml --tags trilium-next-server
 
 python -m unittest discover -s ansible/tests -p 'test_trilium_activation.py'
 ```
@@ -136,7 +258,7 @@ python -m unittest discover -s ansible/tests -p 'test_trilium_activation.py'
 Inspect `trilium-next-server-proxy.socket`, `trilium-next-server-proxy.service`
 and `trilium-next-server.service` with `systemctl`. The socket should remain
 `active (listening)` when both services are inactive. A request through
-`https://example.com/note/api/health-check` should wake Trilium.
+`https://example.com/note/api/health-check` over NetBird should wake Trilium.
 
 ## Vaultwarden on-demand activation
 
@@ -162,7 +284,7 @@ Defaults expose `vaultwarden_activation_port`, `vaultwarden_backend_port`, and
 
 ```bash
 env LANG=C.UTF-8 LC_ALL=C.UTF-8 ansible-playbook \
-  -i '192.168.8.0,' -u example ansible/local.yml --tags vaultwarden
+  -i '192.0.2.10,' -u operator ansible/local.yml --tags vaultwarden
 
 python -m unittest discover -s ansible/tests -p 'test_vaultwarden_activation.py'
 ```
@@ -176,12 +298,12 @@ to apply.
 ## Recreating Immich, Papra, and OneDrive mounts
 
 The opt-in roles in [ansible/local.yml](ansible/local.yml) reproduce the
-rootful Podman and rclone setup inspected on `192.168.8.0`:
+a rootful Podman and rclone setup:
 
 | Role | Services | Persistent storage |
 |------|----------|--------------------|
 | `rclone-onedrive` | `rclone-onedrive`, `rclone-media` | `onedrive_media:` at `/mnt/onedrive`; `onedrive_media_crypt:` at `/mnt/media` |
-| `immich` | `immich-compose` | Photos at `/mnt/media/Pictures`; PostgreSQL at `/etc/containers/systemd/immich/postgres`; Podman model-cache volume |
+| `immich` | `immich-compose` | Originals at `/mnt/media/Pictures`; local thumbnails/previews at `/var/lib/immich-thumbs`; PostgreSQL at `/etc/containers/systemd/immich/postgres`; Podman model-cache volume |
 | `papra` | `papra` (generated from a Quadlet) | Documents at `/mnt/onedrive/Papra_Docs`; SQLite at `/var/lib/papra-db` |
 
 Role defaults expose image versions, paths, ports, proxies, and mount flags.
@@ -227,25 +349,75 @@ database-aware snapshots/dumps); listing the database directories alone does
 not guarantee a consistent live backup. Cloud documents/photos and the crypt
 keys must also be retained. The model cache can be downloaded again.
 
+### Local Immich thumbnails and previews
+
+The Immich role keeps the existing `${UPLOAD_LOCATION}:/data` mount and overlays
+`immich_thumbs_location` (default `/var/lib/immich-thumbs`) at `/data/thumbs`.
+Both timeline thumbnails and larger photo previews stay on the durable SSD
+holding `/`, not `/mnt/arch-var` on the small OS/cache disk. Originals and encoded
+videos remain on OneDrive. The role registers the local directory for restic
+backup and adds `RequiresMountsFor` plus a `.immich` marker check to the service.
+
+**Existing installation:** stop Immich and copy the complete remote `thumbs/`
+directory, including `.immich` and person thumbnails, to the local directory
+before applying the role. For example, after checking free space:
+
+```bash
+sudo systemctl stop immich-compose
+sudo mkdir -p /var/lib/immich-thumbs
+sudo rsync -a --checksum /mnt/media/Pictures/thumbs/ /var/lib/immich-thumbs/
+# Apply the immich role to add the nested mount and start the service.
+```
+
+Do not delete the remote copy during migration. Verify the container mounts,
+startup health, and image reads before considering its later removal. Once the
+local directory is active it is authoritative: do not periodically overwrite it
+from the now-stale remote copy. The role refuses to hide existing remote thumbs
+with an uninitialized local bind mount; it does not copy a live library. Restore
+the local thumbnail directory alongside the database/configuration when rebuilding.
+A genuinely new library gets a fresh `.immich` marker without copying anything.
+
+### Jellyfin without artwork
+
+The Jellyfin role defaults to `jellyfin_disable_artwork: true`. It updates only
+supported settings in existing `jellyfin_library_options_paths` (default the Music
+library): photos off, image providers/order empty, and all image-type limits zero.
+It sets scan fanout and metadata refresh concurrency to one. Other library paths,
+metadata providers, database contents, and music files are preserved. Missing XML
+files are skipped, so run the role again after creating a new Music library.
+Settings are checked read-only first; Jellyfin is stopped only when an update is
+needed, with backups under `/var/backups/jellyfin-settings`, and started afterward.
+
+Existing artwork associations are intentionally retained. The Caddy role's
+`caddy_jellyfin_disable_artwork: true` blocks artwork GET/HEAD requests with empty
+204 responses **only on the internal site whose upstream matches
+`caddy_jellyfin_upstream`** (default `127.0.0.1:8096`). This also covers native apps
+using that HTTPS hostname; direct port-8096 connections bypass it. Immich's images,
+normal Jellyfin metadata/streaming routes, and image-management writes are not
+blocked. There are no web/client code changes or CSS overrides.
+
+To re-enable artwork, disable both flags and restore image settings through
+Jellyfin's library UI (or restore the saved XML while Jellyfin is stopped).
+Disabling management does not automatically undo previously applied XML settings.
+
 ### Applying the roles
 
 Install Ansible's `community.general` and `containers.podman` collections on the
 controller. Apply `networking-hardening` before the app roles on a new host:
 it configures the host/container proxy ACL, registry/model/OneDrive allowlist,
-and the container-to-proxy firewall rule. Existing reverse-proxy site
-configuration and DNS must also be restored separately. The Caddy role does not
-reconstruct the existing application sites.
+and the container-to-proxy firewall rule. Apply the `caddy` role for the managed
+public/internal application sites described above; configure private DNS separately.
 
 Uncomment the three tagged role entries in `ansible/local.yml`, retaining the
 order **rclone-onedrive, immich, papra**. On an already provisioned host:
 
 ```bash
 env LANG=C.UTF-8 LC_ALL=C.UTF-8 ansible-playbook \
-  -i '192.168.8.0,' -u example ansible/local.yml --tags apps --check
+  -i '192.0.2.10,' -u operator ansible/local.yml --tags apps --check
 
 # Apply after reviewing the check-mode output:
 env LANG=C.UTF-8 LC_ALL=C.UTF-8 ansible-playbook \
-  -i '192.168.8.0,' -u example ansible/local.yml --tags apps
+  -i '192.0.2.10,' -u operator ansible/local.yml --tags apps
 ```
 
 `apps.local.yml` is loaded automatically even for tagged runs.
@@ -273,7 +445,7 @@ the separately packaged dashboard is generated with
 `netbird-dashboard-generate` and served directly by Caddy. No NetBird containers,
 Nginx, external identity provider, or client VPN service are installed.
 
-Default URL: **https://netbird.example.com**.
+Example URL: **https://netbird.example.com**; configure the real name privately.
 
 ### Provisioning
 
@@ -307,18 +479,18 @@ Default URL: **https://netbird.example.com**.
 
    ```bash
    env LANG=C.UTF-8 LC_ALL=C.UTF-8 ansible-playbook \
-     -i '192.168.8.0,' -u example ansible/local.yml --tags netbird --check
+     -i '192.0.2.10,' -u operator ansible/local.yml --tags netbird --check
 
    env LANG=C.UTF-8 LC_ALL=C.UTF-8 ansible-playbook \
-     -i '192.168.8.0,' -u example ansible/local.yml --tags netbird
+     -i '192.0.2.10,' -u operator ansible/local.yml --tags netbird
    ```
 
 6. Open the HTTPS dashboard and **immediately complete initial administrator
    setup** before allowing other users access. Subsequent user management uses
    NetBird's embedded identity provider.
 
-The role adds a marked, validated site block to the existing Caddyfile, leaving
-the other applications' sites intact. Caddy serves the dashboard and callback
+The role manages a validated fragment at `/etc/caddy/sites/public/netbird.caddy`,
+imported by the Caddy role, leaving the other applications' sites intact. Caddy serves the dashboard and callback
 pages, forwards gRPC using h2c, and forwards REST, OAuth2, relay, and WebSocket
 paths without stripping their prefixes. The server listens only on
 `127.0.0.1:8085`; its health endpoint is on `127.0.0.1:9001`. Metrics use port
@@ -339,7 +511,7 @@ starting an unconfigured backend:
 
 ```bash
 env LANG=C.UTF-8 LC_ALL=C.UTF-8 ansible-playbook \
-  -i '192.168.8.0,' -u example ansible/local.yml --tags netbird \
+  -i '192.0.2.10,' -u operator ansible/local.yml --tags netbird \
   -e netbird_allow_unconfigured=true
 ```
 
@@ -395,7 +567,7 @@ repository root, deploy only this role with:
 
 ```bash
 env LANG=C.UTF-8 LC_ALL=C.UTF-8 ANSIBLE_CONFIG=ansible/ansible.cfg \
-  ansible-playbook -i '192.168.8.0,' -u example \
+  ansible-playbook -i '192.0.2.10,' -u operator \
   ansible/local.yml --tags netbird-client
 ```
 
@@ -431,9 +603,13 @@ The role installs persistent firewall snippets with these exceptions:
 - Inbound UDP **51821** for the client, distinct from existing `wg0`/51820.
 - WAN TCP **443** and UDP **only for the dedicated `netbird-client` UID**.
   STUN/ICE and QUIC use ephemeral source ports, so restricting all userspace UDP
-  to the WireGuard source port breaks discovery. Native gRPC may bypass HTTP
-  proxy variables, hence the explicit service-only HTTPS exception.
+  to the WireGuard source port breaks discovery. The daemon explicitly unsets
+  uppercase/lowercase HTTP, HTTPS and ALL proxy variables: management, signal,
+  relay and tunnel transport never go through Tinyproxy. Package installation
+  still uses Tinyproxy; the management hostname is no longer client-allowlisted.
 - Kernel WireGuard UDP is UID 0 and is restricted to source port **51821**.
+- Direct host-originated traffic on the NetBird interface, subject to NetBird's
+  own ACL table; this does not grant arbitrary WAN egress.
 - Overlay input remains subject to NetBird's own ACL table. Forwarding from the
   overlay is limited to DNAT/published container services and established replies.
 
@@ -442,11 +618,37 @@ allowlisted tinyproxy for web egress. The service is a trusted network administr
 because `CAP_NET_ADMIN` is required; this is UID separation, not a sandbox against
 a compromised VPN daemon or root. PID-based nftables rules are not used.
 
+Tinyproxy also accepts connections from NetBird peers at
+`http://<proxy-vm-netbird-ip>:8888`. The `networking-hardening` role allows
+`100.64.0.0/10` clients on `wt0` by default, preserving localhost and Podman
+access. An early firewall guard blocks the proxy port on WAN and other NICs,
+even if later service rules broadly accept traffic. NetBird ACLs must also
+permit the peer connection. The destination-domain allowlist remains enforced.
+Use `tinyproxy_netbird_interfaces` and `tinyproxy_netbird_allowed_clients` in
+private host vars to select other interfaces or restrict access to specific
+peer IPs/CIDRs. The default listener is IPv4 (`tinyproxy_listen_address: 0.0.0.0`).
+Remote services can set their proxy URL to the proxy VM's NetBird address; keep
+internal service hostnames in their `NO_PROXY` settings.
+
+`networking-hardening` sets both `no_proxy` and `NO_PROXY` in `/etc/environment`
+and the shared systemd `proxy.env` to
+`localhost,127.0.0.1,::1,100.64.0.0/10,.netbird.selfhosted`. Override
+`networking_hardening_no_proxy` in private host vars to add custom NetBird DNS
+suffixes or routed networks. Clients must support CIDR bypass entries; for
+clients that do not, use NetBird DNS names or add exact peer addresses.
+New login sessions pick up `/etc/environment`; the role restarts running Caddy,
+Vaultwarden, Grafana Alloy and Jellyfin consumers of the shared systemd file.
+One-shot backup/update services read it on their next start.
+
+Apply only the proxy bypass and client migration on an existing host with
+`--tags proxy,netbird-client`. Restarting the client can briefly interrupt SSH
+over NetBird; reconnect after the daemon comes back.
+
 Apply the firewall migration and both NetBird roles together:
 
 ```bash
 env LANG=C.UTF-8 LC_ALL=C.UTF-8 ANSIBLE_CONFIG=ansible/ansible.cfg \
-  ansible-playbook -i '192.168.8.0,' -u example ansible/local.yml \
+  ansible-playbook -i '192.0.2.10,' -u operator ansible/local.yml \
   --tags firewall,netbird,netbird-client
 ```
 
@@ -474,26 +676,124 @@ that URL explicitly.
 
 The NetBird role removes a dedicated loopback `/etc/hosts` entry for its public
 hostname: that override also redirects STUN and prevents public NAT discovery.
-It also extends Caddy's **request-body idle** and write-idle timeouts for long-lived
-gRPC streams (`netbird_caddy_write_idle_timeout`, default 24h). This requires the
+The Caddy role sets **request-body idle** and write-idle timeouts for long-lived
+gRPC streams (`caddy_netbird_idle_timeout`, default 24h). This requires the
 Caddy 2.11.6+ idle-timeout options. Merely changing reverse-proxy transport timeouts
 is insufficient. These are server-wide settings in the existing global `servers`
 block; other sites share the longer idle allowance. Header timeouts remain intact.
 
-Existing Caddy app matchers that already trust `100.64.0.0/10` gain IPv6 ULA
-`fc00::/7` access. Matchers without NetBird IPv4 access are left unchanged, so
-admin/metrics restrictions are not silently broadened. The base firewall allows
-inbound UDP 443 for Caddy HTTP/3 as well as TCP HTTPS.
+Internal applications use an interface-restricted listener instead of IP matchers.
+The base firewall allows public UDP 443 for Caddy HTTP/3 as well as TCP HTTPS;
+the separate NetBird-bound HTTP/HTTPS listeners accept ingress only on `wt0`.
 
-A relayed peer is not necessarily a firewall error. Inspect `sudo netbird status -d`
-and the client log. On the investigated Android client (0.78.0), offers advertised
-`remote ICE supported: false`; a fixed server port alone cannot make that peer
-negotiate a direct ICE path. Update/check the Android client and its STUN/network
-reachability. Also test UDP from the VM: contacting its **own public** STUN address
-can fail on cloud NAT hairpin paths even when external clients reach that STUN
-server. Do not restore broad UDP egress to mask this. At deployment, app access and
-control streams were verified fixed, but the Android connection remained relayed
-and VM-originated public STUN probes still timed out.
+A relayed peer is not necessarily a host-firewall error. Inspect the actual daemon:
+`sudo netbird --daemon-addr unix:///var/run/netbird-client/netbird.sock status -d`
+and `/var/log/netbird-client/client.log`. Check whether remote offers support ICE,
+then test STUN from the VM, not only from an external client. An initial timeout
+when contacting the VM's own public STUN address is not proof of a persistent
+cloud NAT hairpin problem: blocked cloud **egress** can produce the same symptom.
+
+On the follow-up investigation, allowing UDP 3478 and UDP 443 in the Azure NSG's
+egress policy coincided with all three peers switching from relayed WebSocket to
+direct P2P, without a NetBird restart or configuration change. Public-IP STUN
+probes then succeeded. Keep host and NSG policies aligned in both directions:
+inbound fixed WireGuard port 51821 and STUN 3478, outbound configured STUN ports,
+and the required peer UDP flows (remote NAT-mapped ports are not necessarily
+51820/51821). UDP 443 supports HTTP/3/QUIC where configured; it is not a substitute
+for STUN. Scope rules appropriately rather than allowing arbitrary UDP globally.
+The existing host policy restricts userspace discovery egress to the dedicated
+NetBird service UID and kernel WireGuard egress to its fixed source port.
+
+The measured overlay MTU remains 1280 (IPv4 TCP MSS 1240). Full-size 1280-byte
+DF probes to the vnic peer succeeded; a 1281-byte packet was correctly rejected
+locally. A padded STUN request also verified a 1500-byte, nonfragmenting IPv4
+outbound underlay path. That does not establish every peer's return-path MTU,
+especially behind mobile networks, so no MTU increase was applied.
+
+### Secure TCP transport defaults
+
+The `networking-hardening` role manages `/etc/sysctl.d/zz-tcp-transport.conf`
+(tag `tcp`), which sorts after the legacy alphabetically named sysctl files:
+
+```ini
+net.ipv4.tcp_sack = 1
+net.ipv4.tcp_dsack = 1
+net.ipv4.tcp_timestamps = 1
+net.ipv4.tcp_abort_on_overflow = 0
+```
+
+These are modern TCP defaults for patched kernels: selective loss recovery,
+randomized per-connection timestamp offsets (mode **1**, not mode 2), and retries
+instead of resets on transient accept-queue pressure. Historical SACK fixes are
+present in the current hardened kernel; disabling SACK globally is not necessary.
+The first-boot defaults and legacy image playbooks use the same values and no
+longer write the removed `tcp_fack` setting. Only this small sysctl file is loaded;
+firewall policy, SYN cookies, source-route/redirect rejection, reverse-path
+filtering, and kernel hardening are not relaxed. Existing TCP connections retain
+the options negotiated at establishment; new connections get the updated options.
+
+## File Browser for OneDrive
+
+The `filebrowser` role installs **`filebrowser-bin` from AUR** through the shared
+unprivileged yay builder. Apply `networking-hardening`, `yay-bin`, `caddy`, and
+`rclone-onedrive` first. Both `/mnt/onedrive` and `/mnt/media` (the decrypted
+`onedrive_media_crypt:` remote) must already be mounted. The role never creates
+or recursively changes permissions on either cloud-backed source tree.
+
+Set `filebrowser_domain` in the private host vars, create a private DNS record
+pointing it at the server's NetBird IP, and trust Caddy's internal root CA.
+Then deploy:
+
+```bash
+env LANG=C.UTF-8 LC_ALL=C.UTF-8 ANSIBLE_CONFIG=ansible/ansible.cfg \
+  AZURE_ARCHLINUX_HOST_VARS=/path/to/private/host.yml \
+  ansible-playbook -i '192.0.2.10,' -u operator ansible/local.yml --tags filebrowser
+```
+
+Caddy publishes `https://files.example.net` only on its internal listeners via
+`/etc/caddy/sites/internal/filebrowser.caddy`. File Browser shows two top-level
+folders: **`onedrive`** and **`media`**, with authenticated browsing, uploads,
+downloads, and file management. Its root is `/srv/filebrowser`; systemd bind-mounts
+only the selected cloud directories there inside the service's private namespace.
+Other `/mnt` directories and local files are not exposed. `filebrowser_mounts`
+controls each folder's `name`, source `path`, and backing systemd `service`.
+It runs as the unprivileged `filebrowser` account; command execution and public
+signup are disabled. No backend port needs opening in the firewall.
+
+Only **`filebrowser-proxy.socket`** is enabled at boot. Caddy connects to its
+loopback port `8087`; systemd starts the File Browser backend on `127.0.0.1:8088`
+on demand. The proxy waits for HTTP readiness before forwarding the first request.
+After **10 minutes without active connections**, `systemd-socket-proxyd` exits
+and `StopWhenUnneeded=yes` stops File Browser. Active uploads/downloads keep it
+running. Caddy upstream pooling is disabled so pooled idle connections do not
+prevent shutdown. Routine role runs do not send health requests that wake it.
+Override `filebrowser_idle_timeout` (default `10min`), `filebrowser_port`, or
+`filebrowser_backend_port` in host vars if needed.
+
+The backend depends on both `rclone-onedrive.service` and `rclone-media.service`
+and checks each source and bound view with `mountpoint` on startup. Stopping a
+mount service stops the backend, and mount-service restarts propagate to it.
+This prevents serving an unmounted local placeholder directory.
+
+On a new installation, the role creates an `admin` account with a random password.
+Private vars can override `filebrowser_admin_username`, `filebrowser_admin_password`
+(empty means random), and `filebrowser_minimum_password_length` (default 12).
+Explicit bootstrap passwords are imported as bcrypt hashes, so a deliberately
+weak/common override is possible; use strong passwords, especially outside a
+trusted overlay. These variables seed new installs only, never reset existing
+accounts. Retrieve the initial credentials **on the server**:
+
+```bash
+sudo python -m json.tool /etc/filebrowser/bootstrap-admin.json
+```
+
+Change the password after login. The bootstrap file is root-only and is not
+updated when you change the password in the UI. Reruns preserve existing users,
+passwords, and the database. Local database/configuration live in
+`/var/lib/filebrowser` and `/etc/filebrowser`; both are registered with restic,
+along with the activation units. Restore these together. OneDrive file contents
+remain managed by the existing rclone mount, not copied into local File Browser
+state.
 
 ## Bifrost AI gateway and Open WebUI
 
@@ -511,7 +811,7 @@ Deploy just these roles to the application server:
 
 ```bash
 env LANG=C.UTF-8 LC_ALL=C.UTF-8 ANSIBLE_CONFIG=ansible/ansible.cfg \
-  ansible-playbook -i '192.168.8.0,' -u example \
+  ansible-playbook -i '192.0.2.10,' -u operator \
   ansible/local.yml --tags bifrost,open-webui
 ```
 
@@ -536,17 +836,36 @@ the OpenAI-compatible API instead.
 ### Access and initial configuration
 
 Caddy serves **https://chat.example.com** with WebSocket support and
-unbuffered streaming, restricted to clients in `192.168.0.0/16`,
-`172.16.0.0/12`, `10.0.0.0/8`, `100.64.0.0/10` (NetBird), and `fc00::/7`.
-All other client addresses receive HTTP 403 on every application path.
-The rule checks the direct peer address, not client-supplied forwarded headers.
-Connect through the LAN or NetBird; loopback is not included in this allowlist.
-TLS uses automatic public certificates, not Caddy's internal CA.
-Point the hostname at the server and permit inbound
-TCP 80/443 for HTTPS certificate issuance; neither backend port needs opening.
-The proxy allowlist includes the ACME endpoints used by Caddy. If this hostname
-returns NXDOMAIN, create its public DNS record first; Caddy retries certificate
-issuance automatically once DNS resolves to this server.
+unbuffered streaming, using `tls internal` and the NetBird-only firewall listener.
+The role manages `/etc/caddy/sites/internal/open-webui.caddy`, not the main
+Caddyfile. Configure private DNS and trust `/etc/caddy/internal-root.crt` on the
+client as described above. No public DNS record or ACME certificate is needed;
+neither backend port needs opening.
+
+Open WebUI defaults to the loopback Bifrost API. To use the internal Caddy
+endpoint (on this VM or another NetBird VM), set private host variables:
+
+```yaml
+open_webui_bifrost_url: https://aigw.example.net/openai/v1
+# Path on the Open WebUI VM to the gateway's public CA certificate:
+open_webui_gateway_ca_file: /etc/caddy/internal-root.crt
+# Optional additional bypass domains; the gateway hostname is added automatically:
+networking_hardening_no_proxy: localhost,127.0.0.1,::1,100.64.0.0/10,.netbird.selfhosted,.example.net
+```
+
+For separate VMs, securely provision the gateway's public root certificate on
+Open WebUI's VM and point `open_webui_gateway_ca_file` there. Never copy the CA
+private key. The role installs the CA into Arch's trust store and configures
+Python HTTP clients to use the system CA bundle; TLS verification stays enabled.
+Local connections to this VM's overlay Caddy address are allowed through `lo`;
+non-overlay external interfaces remain blocked. Remote connections still require
+NetBird routing and ACLs. Both proxy bypass environment variables inherit
+`networking_hardening_no_proxy`, plus the configured gateway hostname.
+
+**Existing installations:** Open WebUI persists connection settings in its database.
+Changing the environment seeds new installs but does not overwrite saved admin
+settings. Update the connection URL in Admin Settings → Connections to match
+`open_webui_bifrost_url`, retaining its Bifrost virtual key as the API key.
 
 Public signup is disabled. On first installation the role generates an
 administrator password and a session-signing key on the server, storing them
@@ -565,7 +884,7 @@ credentials or reset the account's password. Restore the database **and**
 Bifrost's management UI is deliberately not public. Reach it over SSH:
 
 ```bash
-ssh -L 8086:127.0.0.1:8086 example@192.168.8.0
+ssh -L 8086:127.0.0.1:8086 operator@192.0.2.10
 ```
 
 Open `http://localhost:8086`. On first setup, the dashboard requires the
@@ -589,8 +908,8 @@ Then configure providers and their API keys.
 Open WebUI initially connects to `http://127.0.0.1:8086/openai/v1`; provider
 credentials stay in Bifrost rather than this repository. No provider keys or
 paid inference requests are supplied by these roles. Add any additional
-provider hosts to `bifrost_proxy_domains`. The configured Azure Foundry resource,
-`mdgcorpfoundry.services.ai.azure.com`, is included in the default allowlist.
+provider hosts to `bifrost_proxy_domains` in your external private vars file.
+For Azure Foundry, explicitly allow your own resource's inference hostname.
 For each provider, explicitly set its proxy configuration in the Bifrost
 dashboard to **HTTP**, URL `http://127.0.0.1:8888`, or choose its environment
 proxy mode. Bifrost's provider HTTP clients do not use the container's proxy

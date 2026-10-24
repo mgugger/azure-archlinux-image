@@ -1,0 +1,87 @@
+---
+- name: Require a separate absolute local thumbnail directory
+  ansible.builtin.assert:
+    that:
+      - immich_thumbs_location.startswith('/')
+      - immich_thumbs_location != '/'
+      - immich_thumbs_location != immich_media_mount
+      - not immich_thumbs_location.startswith(immich_media_mount ~ '/')
+      - "':' not in immich_thumbs_location"
+      - "'$' not in immich_thumbs_location"
+      - "' ' not in immich_thumbs_location"
+      - "'..' not in immich_thumbs_location.split('/')"
+    fail_msg: Use a dedicated local SSD directory, not a path inside the rclone mount.
+
+- name: Verify the media mount before inspecting remote thumbnail storage
+  ansible.builtin.command:
+    argv: [/usr/bin/mountpoint, -q, "{{ immich_media_mount }}"]
+  changed_when: false
+  check_mode: false
+
+- name: Inspect the local thumbnail directory without following symlinks
+  ansible.builtin.stat:
+    path: "{{ immich_thumbs_location }}"
+    follow: false
+  register: immich_thumbs_directory
+
+- name: Require a real directory when local thumbnail storage already exists
+  ansible.builtin.assert:
+    that:
+      - not immich_thumbs_directory.stat.exists or immich_thumbs_directory.stat.isdir | default(false)
+      - not immich_thumbs_directory.stat.islnk | default(false)
+
+- name: Verify the thumbnail directory or its parent is on a durable local filesystem
+  ansible.builtin.command:
+    argv: [/usr/bin/findmnt, -n, -o, FSTYPE, --target, "{{ immich_thumbs_location if immich_thumbs_directory.stat.exists else immich_thumbs_location | dirname }}"]
+  register: immich_thumbs_fstype
+  changed_when: false
+  check_mode: false
+
+- name: Reject remote and memory-backed thumbnail storage
+  ansible.builtin.assert:
+    that:
+      - immich_thumbs_fstype.stdout | trim is not match('^(fuse|nfs|cifs|tmpfs|ramfs)')
+    fail_msg: The local thumbnail parent directory must already exist on durable local storage.
+
+- name: Check for restored or migrated local thumbnails
+  ansible.builtin.stat:
+    path: "{{ immich_thumbs_location }}/.immich"
+  register: immich_local_thumbs_marker
+
+- name: Require a regular local storage marker when present
+  ansible.builtin.assert:
+    that: not immich_local_thumbs_marker.stat.exists or immich_local_thumbs_marker.stat.isreg | default(false)
+
+- name: Check for existing remote thumbnails before hiding them with a bind mount
+  ansible.builtin.stat:
+    path: "{{ immich_upload_location }}/thumbs/.immich"
+  register: immich_remote_thumbs_marker
+  when: not immich_local_thumbs_marker.stat.exists
+
+- name: Require explicit migration of existing thumbnails
+  ansible.builtin.assert:
+    that:
+      - immich_local_thumbs_marker.stat.exists or not immich_remote_thumbs_marker.stat.exists
+    fail_msg: >-
+      Stop Immich and copy the complete {{ immich_upload_location }}/thumbs/
+      directory (including .immich) to {{ immich_thumbs_location }}/, or restore
+      it from backup, before applying this role. An empty bind mount would hide
+      existing previews. The role deliberately does not migrate a live library.
+
+- name: Ensure durable local thumbnail directory exists
+  ansible.builtin.file:
+    path: "{{ immich_thumbs_location }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Initialize the thumbnail storage marker only for a new library
+  ansible.builtin.copy:
+    content: ''
+    dest: "{{ immich_thumbs_location }}/.immich"
+    force: false
+    owner: root
+    group: root
+    mode: '0644'
+  when: not immich_local_thumbs_marker.stat.exists

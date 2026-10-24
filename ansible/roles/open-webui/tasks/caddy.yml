@@ -1,0 +1,12 @@
+---
+- name: Publish Open WebUI through a validated internal Caddy site
+  ansible.builtin.blockinfile:
+    path: "{{ open_webui_caddy_site_file }}"
+    create: true
+    owner: root
+    group: root
+    mode: '0644'
+    marker: "# {mark} ANSIBLE OPEN WEBUI"
+    block: "{{ lookup('ansible.builtin.template', 'open-webui.Caddyfile.j2') }}"
+    validate: /usr/bin/caddy validate --adapter caddyfile --config %s
+  notify: Reload Caddy for Open WebUI

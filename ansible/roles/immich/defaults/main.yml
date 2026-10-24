@@ -1,6 +1,9 @@
 ---
 immich_compose_dir: /etc/containers/systemd/immich
 immich_upload_location: /mnt/media/Pictures
+# Durable SSD storage, not the OS-disk arch-var cache filesystem.
+# Restore/copy the complete existing thumbs directory before first deployment.
+immich_thumbs_location: /var/lib/immich-thumbs
 immich_db_data_location: ./postgres
 immich_version: v3
 immich_timezone: Europe/Zurich

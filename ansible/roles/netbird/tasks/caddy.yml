@@ -1,0 +1,13 @@
+---
+- name: Add validated public NetBird site fragment
+  ansible.builtin.blockinfile:
+    path: "{{ netbird_caddy_site_file }}"
+    create: true
+    owner: root
+    group: root
+    mode: '0644'
+    marker: "# {mark} ANSIBLE NETBIRD SITE"
+    backup: true
+    block: "{{ lookup('ansible.builtin.template', 'netbird.Caddyfile.j2') }}"
+    validate: /usr/bin/caddy validate --adapter caddyfile --config %s
+  notify: Reload Caddy for NetBird

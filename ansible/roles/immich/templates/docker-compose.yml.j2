@@ -6,6 +6,7 @@ services:
     image: ghcr.io/immich-app/immich-server:${IMMICH_VERSION:-release}
     volumes:
       - ${UPLOAD_LOCATION}:/data
+      - {{ (immich_thumbs_location ~ ':/data/thumbs') | to_json }}
     env_file:
       - .env
     ports:

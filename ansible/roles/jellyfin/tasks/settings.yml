@@ -1,0 +1,43 @@
+---
+- name: Manage existing Jellyfin music settings without replacing library definitions
+  vars:
+    jellyfin_settings_arguments: >-
+      --system-config {{ jellyfin_system_config_path | quote }}
+      --scan-concurrency {{ jellyfin_scan_fanout_concurrency | int }}
+      --metadata-concurrency {{ jellyfin_metadata_refresh_concurrency | int }}
+      {% if jellyfin_disable_artwork | bool %}--disable-artwork{% endif %}
+      {% for path in jellyfin_library_options_paths %}
+      --library-options {{ path | quote }}
+      {% endfor %}
+  block:
+    - name: Check whether supported Jellyfin XML settings need updating
+      ansible.builtin.script:
+        cmd: "configure-settings.py {{ jellyfin_settings_arguments }} --check"
+        executable: /usr/bin/python
+      register: jellyfin_settings_check
+      check_mode: false
+      # The script action uses a PTY; some hosts append terminal-control output.
+      changed_when: (jellyfin_settings_check.stdout_lines[0] | from_json).changed
+
+    # Jellyfin caches XML settings in memory. Never edit them while it runs.
+    - name: Apply changed settings while Jellyfin is stopped
+      when:
+        - not ansible_check_mode
+        - (jellyfin_settings_check.stdout_lines[0] | from_json).changed
+      block:
+        - name: Stop Jellyfin before updating its XML settings
+          ansible.builtin.systemd:
+            name: "{{ jellyfin_service_name }}"
+            state: stopped
+
+        - name: Update only artwork and scan concurrency settings with backups
+          ansible.builtin.script:
+            cmd: "configure-settings.py {{ jellyfin_settings_arguments }}"
+            executable: /usr/bin/python
+          register: jellyfin_settings_apply
+          changed_when: (jellyfin_settings_apply.stdout_lines[0] | from_json).changed
+      always:
+        - name: Start Jellyfin after configuration update or rollback
+          ansible.builtin.systemd:
+            name: "{{ jellyfin_service_name }}"
+            state: started

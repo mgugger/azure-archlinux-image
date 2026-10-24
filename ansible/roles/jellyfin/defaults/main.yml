@@ -8,6 +8,15 @@ jellyfin_group: jellyfin
 
 jellyfin_media_path: /mnt/media
 
+# Text-first music library. Existing indexed images are not deleted.
+# Caddy separately blocks artwork GETs, including those from native clients.
+jellyfin_disable_artwork: true
+jellyfin_system_config_path: /etc/jellyfin/system.xml
+jellyfin_library_options_paths:
+  - /var/lib/jellyfin/root/default/Music/options.xml
+jellyfin_scan_fanout_concurrency: 1
+jellyfin_metadata_refresh_concurrency: 1
+
 jellyfin_managed_paths:
   - /var/lib/jellyfin
   - /var/log/jellyfin

@@ -325,7 +325,7 @@
       - -days
       - "3650"
       - -subj
-      - "/CN=Arch Secure Boot/O=mdgcorp/C=CH"
+      - "/CN=Arch Secure Boot/O=Example/C=CH"
       - -keyout
       - /etc/kernel/secure-boot-private-key.pem
       - -out

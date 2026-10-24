@@ -45,7 +45,7 @@
     database: passwd
     key: "{{ netbird_client_aur_builder_user }}"
 
-- name: Allow AUR binary downloads and NetBird management through tinyproxy
+- name: Allow only NetBird client package downloads through tinyproxy
   ansible.builtin.blockinfile:
     path: /etc/tinyproxy/filter
     marker: "# {mark} ANSIBLE NETBIRD CLIENT DOMAINS"
