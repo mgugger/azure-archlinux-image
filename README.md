@@ -732,69 +732,6 @@ firewall policy, SYN cookies, source-route/redirect rejection, reverse-path
 filtering, and kernel hardening are not relaxed. Existing TCP connections retain
 the options negotiated at establishment; new connections get the updated options.
 
-## File Browser for OneDrive
-
-The `filebrowser` role installs **`filebrowser-bin` from AUR** through the shared
-unprivileged yay builder. Apply `networking-hardening`, `yay-bin`, `caddy`, and
-`rclone-onedrive` first. Both `/mnt/onedrive` and `/mnt/media` (the decrypted
-`onedrive_media_crypt:` remote) must already be mounted. The role never creates
-or recursively changes permissions on either cloud-backed source tree.
-
-Set `filebrowser_domain` in the private host vars, create a private DNS record
-pointing it at the server's NetBird IP, and trust Caddy's internal root CA.
-Then deploy:
-
-```bash
-env LANG=C.UTF-8 LC_ALL=C.UTF-8 ANSIBLE_CONFIG=ansible/ansible.cfg \
-  AZURE_ARCHLINUX_HOST_VARS=/path/to/private/host.yml \
-  ansible-playbook -i '192.0.2.10,' -u operator ansible/local.yml --tags filebrowser
-```
-
-Caddy publishes `https://files.example.net` only on its internal listeners via
-`/etc/caddy/sites/internal/filebrowser.caddy`. File Browser shows two top-level
-folders: **`onedrive`** and **`media`**, with authenticated browsing, uploads,
-downloads, and file management. Its root is `/srv/filebrowser`; systemd bind-mounts
-only the selected cloud directories there inside the service's private namespace.
-Other `/mnt` directories and local files are not exposed. `filebrowser_mounts`
-controls each folder's `name`, source `path`, and backing systemd `service`.
-It runs as the unprivileged `filebrowser` account; command execution and public
-signup are disabled. No backend port needs opening in the firewall.
-
-Only **`filebrowser-proxy.socket`** is enabled at boot. Caddy connects to its
-loopback port `8087`; systemd starts the File Browser backend on `127.0.0.1:8088`
-on demand. The proxy waits for HTTP readiness before forwarding the first request.
-After **10 minutes without active connections**, `systemd-socket-proxyd` exits
-and `StopWhenUnneeded=yes` stops File Browser. Active uploads/downloads keep it
-running. Caddy upstream pooling is disabled so pooled idle connections do not
-prevent shutdown. Routine role runs do not send health requests that wake it.
-Override `filebrowser_idle_timeout` (default `10min`), `filebrowser_port`, or
-`filebrowser_backend_port` in host vars if needed.
-
-The backend depends on both `rclone-onedrive.service` and `rclone-media.service`
-and checks each source and bound view with `mountpoint` on startup. Stopping a
-mount service stops the backend, and mount-service restarts propagate to it.
-This prevents serving an unmounted local placeholder directory.
-
-On a new installation, the role creates an `admin` account with a random password.
-Private vars can override `filebrowser_admin_username`, `filebrowser_admin_password`
-(empty means random), and `filebrowser_minimum_password_length` (default 12).
-Explicit bootstrap passwords are imported as bcrypt hashes, so a deliberately
-weak/common override is possible; use strong passwords, especially outside a
-trusted overlay. These variables seed new installs only, never reset existing
-accounts. Retrieve the initial credentials **on the server**:
-
-```bash
-sudo python -m json.tool /etc/filebrowser/bootstrap-admin.json
-```
-
-Change the password after login. The bootstrap file is root-only and is not
-updated when you change the password in the UI. Reruns preserve existing users,
-passwords, and the database. Local database/configuration live in
-`/var/lib/filebrowser` and `/etc/filebrowser`; both are registered with restic,
-along with the activation units. Restore these together. OneDrive file contents
-remain managed by the existing rclone mount, not copied into local File Browser
-state.
-
 ## Bifrost AI gateway and Open WebUI
 
 The `bifrost` role runs a pinned Podman image through a rootful Quadlet, like

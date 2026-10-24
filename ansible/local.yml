@@ -45,4 +45,3 @@
     - { role: netbird-client, tags: [apps, netbird-client] }
     - { role: bifrost, tags: [apps, bifrost] }
     - { role: open-webui, tags: [apps, open-webui] }
-    - { role: filebrowser, tags: [apps, filebrowser] }

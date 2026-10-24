@@ -1,9 +1,0 @@
-[Unit]
-Description=File Browser on-demand HTTP listener
-
-[Socket]
-ListenStream=127.0.0.1:{{ filebrowser_port }}
-NoDelay=true
-
-[Install]
-WantedBy=sockets.target

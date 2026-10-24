@@ -13,7 +13,7 @@ import yaml
 ANSIBLE_DIR = Path(__file__).resolve().parents[1]
 ROLES_DIR = ANSIBLE_DIR / "roles"
 APP_ROLES = ("rclone-onedrive", "immich", "papra", "netbird", "netbird-client",
-             "bifrost", "open-webui", "filebrowser", "caddy", "jellyfin")
+             "bifrost", "open-webui", "caddy", "jellyfin")
 
 
 def load_yaml(path):
