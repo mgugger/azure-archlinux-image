@@ -1,0 +1,13 @@
+# Managed by the adguardhome role. Private NetBird listeners only.
+http://{{ adguardhome_domain }} {
+    bind {{ caddy_internal_bind_addresses | default([adguardhome_netbird_ip]) | join(' ') }}
+    redir https://{{ adguardhome_domain }}{uri} permanent
+}
+https://{{ adguardhome_domain }} {
+    bind {{ caddy_internal_bind_addresses | default([adguardhome_netbird_ip]) | join(' ') }}
+    tls internal
+    basic_auth {
+        {{ adguardhome_ui_credentials.username }} {{ adguardhome_ui_credentials.hash }}
+    }
+    reverse_proxy 127.0.0.1:{{ adguardhome_http_port }}
+}

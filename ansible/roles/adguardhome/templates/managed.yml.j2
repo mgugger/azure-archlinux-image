@@ -1,0 +1,22 @@
+# Managed keys only; runtime-generated settings and UI credentials are preserved.
+http:
+  address: "127.0.0.1:{{ adguardhome_http_port }}"
+http_proxy: {{ adguardhome_proxy_url | to_json }}
+dns:
+  bind_hosts: ["127.0.0.1", {{ adguardhome_netbird_ip | to_json }}]
+  port: {{ adguardhome_dns_port }}
+  upstream_dns: {{ adguardhome_upstreams | to_json }}
+  bootstrap_dns: []
+  fallback_dns: []
+  local_ptr_upstreams: []
+  use_private_ptr_resolvers: false
+  serve_plain_dns: true
+  ratelimit: 100
+  allowed_clients: ["127.0.0.1", "100.64.0.0/10"]
+  cache_enabled: true
+  enable_dnssec: true
+filtering:
+  protection_enabled: true
+  filtering_enabled: true
+  filters_update_interval: 24
+filters: {{ adguardhome_filters | to_json }}

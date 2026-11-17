@@ -1,0 +1,27 @@
+---
+adguardhome_netbird_ip: "{{ (caddy_internal_bind_addresses | default(['100.64.0.10'])) | first }}"
+adguardhome_interface: wt0
+# NetBird's embedded resolver already owns port 53 on this address.
+adguardhome_dns_port: 5354
+adguardhome_http_port: 3001
+adguardhome_domain: "dns.{{ caddy_public_domain | default('example.com') }}"
+adguardhome_proxy_url: http://127.0.0.1:8888
+adguardhome_quad9_ips: [9.9.9.9, 149.112.112.112]
+# Literal-IP DoH endpoints have valid IP certificates and need no plaintext bootstrap.
+adguardhome_upstreams: ['https://9.9.9.9/dns-query', 'https://149.112.112.112/dns-query']
+adguardhome_filters:
+  - enabled: true
+    url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt
+    name: AdGuard DNS filter
+    id: 1
+adguardhome_proxy_domains:
+  - adguardteam.github.io
+adguardhome_manage_netbird: true
+adguardhome_netbird_api_url: http://127.0.0.1:8085/api
+# Provision an admin PAT on the server; never commit it to the repository.
+adguardhome_netbird_token_file: /etc/adguardhome/netbird-api-token
+adguardhome_netbird_group_names: [Users]
+adguardhome_netbird_nameserver_name: AdGuard Home
+# Migrate the previously configured Quad9 group rather than leaving two primaries.
+adguardhome_netbird_replace_name: Quad9 DNS
+adguardhome_restic_files_path: /etc/restic/root.files

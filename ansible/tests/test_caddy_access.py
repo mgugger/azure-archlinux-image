@@ -5,7 +5,21 @@ from test_app_roles import ROLES_DIR, defaults, load_yaml, render
 
 
 class CaddyAccessTests(unittest.TestCase):
-    def test_public_main_domain_has_only_vault_and_blocks_admin(self):
+    def test_primary_landing_page_is_served_on_both_listeners(self):
+        text = render('caddy', 'Caddyfile.j2')
+        public, internal = text.split('# Separate sockets', 1)
+        primary_internal, other_sites = internal.split('http://home.example.com', 1)
+        landing = ('handle / {\n'
+                   '        root * /usr/share/webapps/empty_page\n'
+                   '        file_server\n'
+                   '    }')
+        self.assertEqual(public.count(landing), 1)
+        self.assertEqual(primary_internal.count(landing), 1)
+        self.assertNotIn('/usr/share/webapps/empty_page', other_sites)
+        self.assertIn('root * /usr/share/webapps/home_page', other_sites)
+        self.assertNotIn('<html', text)
+
+    def test_public_main_domain_has_landing_and_vault_and_blocks_admin(self):
         text = render('caddy', 'Caddyfile.j2')
         public, internal = text.split('# Separate sockets', 1)
         self.assertIn('handle /vault/*', public)

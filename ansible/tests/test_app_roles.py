@@ -212,6 +212,27 @@ class AppRolesTests(unittest.TestCase):
         self.assertIn(rule, input_chain)
         self.assertNotIn(rule, rest)
 
+    def test_pacman_dirmngr_honors_proxy_before_package_installation(self):
+        tasks = load_yaml(ROLES_DIR / "networking-hardening/tasks/main.yml")
+        directory = next(
+            i for i, task in enumerate(tasks)
+            if task.get('ansible.builtin.file', {}).get('path') == '/etc/pacman.d/gnupg'
+        )
+        config = next(
+            i for i, task in enumerate(tasks)
+            if task.get('ansible.builtin.lineinfile', {}).get('path')
+            == '/etc/pacman.d/gnupg/dirmngr.conf'
+        )
+        install = next(
+            i for i, task in enumerate(tasks)
+            if 'community.general.pacman' in task
+        )
+        self.assertLess(directory, config)
+        self.assertLess(config, install)
+        module = tasks[config]['ansible.builtin.lineinfile']
+        self.assertEqual(module['line'], 'honor-http-proxy')
+        self.assertTrue(module['create'])
+
     def test_tinyproxy_allows_netbird_but_blocks_other_interfaces_first(self):
         config = render('networking-hardening', 'tinyproxy.conf.j2')
         for client in ('127.0.0.1', '::1', '10.89.0.0/24', '100.64.0.0/10'):

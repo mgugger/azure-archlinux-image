@@ -1,0 +1,36 @@
+---
+- name: Check for server-local NetBird admin API token
+  ansible.builtin.stat:
+    path: "{{ adguardhome_netbird_token_file }}"
+  register: adguardhome_netbird_token
+
+- name: Require an admin API token for NetBird DNS registration
+  ansible.builtin.assert:
+    that: adguardhome_netbird_token.stat.exists
+    fail_msg: >-
+      AdGuard is installed, but NetBird DNS is unchanged. Create an admin Personal
+      Access Token in NetBird and save it to {{ adguardhome_netbird_token_file }}
+      (root:root, 0600), then rerun --tags adguardhome.
+      For installation without DNS registration, set adguardhome_manage_netbird=false.
+
+- name: Protect the NetBird token
+  ansible.builtin.file:
+    path: "{{ adguardhome_netbird_token_file }}"
+    owner: root
+    group: root
+    mode: '0600'
+
+- name: Reconcile NetBird DNS through its supported API
+  ansible.builtin.command:
+    argv: >-
+      {{ ['/usr/local/lib/adguardhome/netbird-dns.py',
+          '--api', adguardhome_netbird_api_url,
+          '--token-file', adguardhome_netbird_token_file,
+          '--ip', adguardhome_netbird_ip,
+          '--port', adguardhome_dns_port | string,
+          '--name', adguardhome_netbird_nameserver_name,
+          '--replace-name', adguardhome_netbird_replace_name,
+          '--groups'] + adguardhome_netbird_group_names }}
+  register: adguardhome_netbird_result
+  changed_when: adguardhome_netbird_result.stdout == 'changed'
+  when: not ansible_check_mode

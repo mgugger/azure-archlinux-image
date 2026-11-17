@@ -1,0 +1,14 @@
+[Unit]
+After=network-online.target netbird@client.service
+Wants=network-online.target
+
+[Service]
+# AdGuard's http_proxy YAML key is for filter downloads, not the DoH transport.
+UnsetEnvironment=HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
+ExecStart=
+ExecStart=/usr/bin/adguardhome --config /var/lib/adguardhome/AdGuardHome.yaml --work-dir /var/lib/adguardhome --no-check-update
+Restart=on-failure
+RestartSec=5s
+# DNS uses an unprivileged port; DHCP and raw sockets are not needed.
+AmbientCapabilities=
+CapabilityBoundingSet=

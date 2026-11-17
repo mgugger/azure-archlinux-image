@@ -1,0 +1,41 @@
+---
+- name: Seed persistent AdGuard Caddy UI credentials on the server
+  ansible.builtin.command:
+    argv: [/usr/local/lib/adguardhome/create-ui-credentials.py]
+  register: adguardhome_ui_seed
+  changed_when: adguardhome_ui_seed.stdout == 'changed'
+  when: not ansible_check_mode
+
+- name: Read private AdGuard UI credentials
+  ansible.builtin.slurp:
+    src: /etc/adguardhome/ui-credentials.json
+  register: adguardhome_ui_secret
+  no_log: true
+  when: not ansible_check_mode
+
+- name: Decode private AdGuard UI credentials
+  ansible.builtin.set_fact:
+    adguardhome_ui_credentials: "{{ adguardhome_ui_secret.content | b64decode | from_json }}"
+  no_log: true
+  when: not ansible_check_mode
+
+- name: Install private AdGuard Caddy site with password protection
+  ansible.builtin.template:
+    src: adguardhome.caddy.j2
+    dest: /etc/caddy/sites/internal/adguardhome.caddy
+    owner: root
+    group: caddy
+    mode: '0640'
+  no_log: true
+  diff: false
+  when: not ansible_check_mode
+  notify: Reload Caddy for AdGuard Home
+
+- name: Validate Caddy configuration with AdGuard site
+  ansible.builtin.command:
+    argv: [/usr/bin/caddy, validate, --config, /etc/caddy/Caddyfile]
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Apply private AdGuard Caddy site
+  ansible.builtin.meta: flush_handlers

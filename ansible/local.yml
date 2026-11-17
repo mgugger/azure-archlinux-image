@@ -43,5 +43,6 @@
     #- { role: papra, tags: [apps, papra] }
     - { role: netbird, tags: [apps, netbird] }
     - { role: netbird-client, tags: [apps, netbird-client] }
+    - { role: adguardhome, tags: [apps, adguardhome] }
     - { role: bifrost, tags: [apps, bifrost] }
     - { role: open-webui, tags: [apps, open-webui] }

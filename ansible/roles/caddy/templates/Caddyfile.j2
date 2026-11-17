@@ -63,6 +63,11 @@ http://{{ caddy_public_domain }} {
 }
 https://{{ caddy_public_domain }} {
     bind {{ caddy_public_bind_addresses | join(' ') }}
+    # HTML content is managed outside this role.
+    handle / {
+        root * /usr/share/webapps/empty_page
+        file_server
+    }
     # Administration is available only through the internal listener.
     handle /vault/admin* {
         respond 403
@@ -83,6 +88,11 @@ http://{{ caddy_public_domain }} {
 }
 https://{{ caddy_public_domain }} {
     bind {{ caddy_internal_bind_addresses | join(' ') }}
+    # HTML content is managed outside this role.
+    handle / {
+        root * /usr/share/webapps/empty_page
+        file_server
+    }
     handle {{ caddy_vaultwarden_path }} {
         import vaultwarden_backend
     }

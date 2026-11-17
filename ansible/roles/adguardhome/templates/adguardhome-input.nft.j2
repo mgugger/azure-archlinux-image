@@ -1,0 +1,3 @@
+# DNS is not a public resolver. The web UI is bound only to loopback.
+iifname {{ adguardhome_interface | to_json }} ip daddr {{ adguardhome_netbird_ip }} meta l4proto { tcp, udp } th dport {{ adguardhome_dns_port }} counter accept comment "ansible-adguardhome-dns"
+iifname != "lo" iifname != {{ adguardhome_interface | to_json }} meta l4proto { tcp, udp } th dport {{ adguardhome_dns_port }} drop comment "ansible-adguardhome-private"

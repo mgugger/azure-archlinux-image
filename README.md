@@ -636,6 +636,8 @@ and the shared systemd `proxy.env` to
 `networking_hardening_no_proxy` in private host vars to add custom NetBird DNS
 suffixes or routed networks. Clients must support CIDR bypass entries; for
 clients that do not, use NetBird DNS names or add exact peer addresses.
+Pacman's GPG `dirmngr` configuration also honors the proxy environment, so
+key-server lookups use Tinyproxy during package and key refreshes.
 New login sessions pick up `/etc/environment`; the role restarts running Caddy,
 Vaultwarden, Grafana Alloy and Jellyfin consumers of the shared systemd file.
 One-shot backup/update services read it on their next start.

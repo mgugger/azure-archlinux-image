@@ -61,6 +61,26 @@
     tinyproxy_running: "{{ (ansible_facts.services['tinyproxy.service'] is defined) and (ansible_facts.services['tinyproxy.service'].state == 'running') }}"
     nftables_running: "{{ (ansible_facts.services['nftables.service'] is defined) and (ansible_facts.services['nftables.service'].state == 'running') }}"
 
+- name: Ensure pacman GPG configuration directory exists
+  tags: [proxy]
+  ansible.builtin.file:
+    path: /etc/pacman.d/gnupg
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Configure dirmngr to use the pacman proxy environment
+  tags: [proxy]
+  ansible.builtin.lineinfile:
+    path: /etc/pacman.d/gnupg/dirmngr.conf
+    regexp: '^\s*honor-http-proxy\s*$'
+    line: honor-http-proxy
+    create: true
+    owner: root
+    group: root
+    mode: '0644'
+
 - name: Install nftables and tinyproxy
   community.general.pacman:
     name:

@@ -1,0 +1,3 @@
+# Only encrypted Quad9 DNS; no plaintext port 53 or broad HTTPS egress.
+meta skuid "adguardhome" ip daddr { {{ adguardhome_quad9_ips | join(', ') }} } tcp dport 443 counter accept comment "ansible-adguardhome-doh"
+meta skuid "adguardhome" ip daddr 127.0.0.1 tcp dport 8888 counter accept comment "ansible-adguardhome-proxy"

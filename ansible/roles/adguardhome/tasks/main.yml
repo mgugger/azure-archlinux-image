@@ -1,0 +1,206 @@
+---
+- name: Validate private AdGuard DNS and secure upstream settings
+  ansible.builtin.assert:
+    that:
+      - adguardhome_netbird_ip is match('^100[.](6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])[.][0-9]{1,3}[.][0-9]{1,3}$')
+      - adguardhome_interface is match('^[a-zA-Z0-9_-]{1,15}$')
+      - adguardhome_domain is match('^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?[.])+[a-zA-Z]{2,63}$')
+      - not adguardhome_domain.endswith('.example.com')
+      - adguardhome_dns_port | int > 1024
+      - adguardhome_dns_port | int < 65536
+      - adguardhome_http_port | int > 1024
+      - adguardhome_http_port | int < 65536
+      - adguardhome_dns_port | int != adguardhome_http_port | int
+      - adguardhome_quad9_ips == ['9.9.9.9', '149.112.112.112']
+      - adguardhome_upstreams == ['https://9.9.9.9/dns-query', 'https://149.112.112.112/dns-query']
+      - adguardhome_proxy_url == 'http://127.0.0.1:8888'
+      - adguardhome_netbird_api_url is match('^http://127[.]0[.]0[.]1:[0-9]+/api$')
+    fail_msg: Use a real NetBird IPv4 address, unprivileged ports, literal-IP Quad9 DoH, and the local HTTP proxy.
+
+- name: Install AdGuard Home and configuration helper dependency from Arch repositories
+  community.general.pacman:
+    name: [adguardhome, python-yaml]
+    state: present
+    update_cache: false
+  environment:
+    http_proxy: "{{ adguardhome_proxy_url }}"
+    https_proxy: "{{ adguardhome_proxy_url }}"
+
+- name: Create the packaged AdGuard service account
+  ansible.builtin.command:
+    argv: [/usr/bin/systemd-sysusers, /usr/lib/sysusers.d/adguardhome.conf]
+  changed_when: false
+
+- name: Ensure AdGuard directories exist
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /etc/adguardhome, owner: root, mode: '0700'}
+    - {path: /var/lib/adguardhome, owner: adguardhome, mode: '0750'}
+    - {path: /usr/local/lib/adguardhome, owner: root, mode: '0755'}
+    - {path: /etc/systemd/system/adguardhome.service.d, owner: root, mode: '0755'}
+    - {path: /etc/nftables.d, owner: root, mode: '0755'}
+
+- name: Permit AdGuard filter downloads through tinyproxy
+  ansible.builtin.blockinfile:
+    path: /etc/tinyproxy/filter
+    marker: '# {mark} ANSIBLE ADGUARDHOME DOMAINS'
+    block: "{{ adguardhome_proxy_domains | join('\n') }}"
+  notify: Restart tinyproxy for AdGuard Home
+
+- name: Install configuration and API reconciliation helpers
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/lib/adguardhome/{{ item }}"
+    owner: root
+    group: root
+    mode: '0755'
+  loop: [merge-config.py, netbird-dns.py, check-dns.py, create-ui-credentials.py]
+
+- name: Install managed AdGuard settings
+  ansible.builtin.template:
+    src: managed.yml.j2
+    dest: /etc/adguardhome/managed.yml
+    owner: root
+    group: root
+    mode: '0600'
+
+- name: Configure AdGuard packaged service
+  ansible.builtin.template:
+    src: service.conf.j2
+    dest: /etc/systemd/system/adguardhome.service.d/10-ansible.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload systemd for AdGuard Home
+    - Restart AdGuard Home
+
+- name: Install persistent AdGuard firewall exceptions
+  ansible.builtin.template:
+    src: "adguardhome-{{ item }}.nft.j2"
+    dest: "/etc/nftables.d/adguardhome-{{ item }}.nft"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [input, output]
+  register: adguardhome_firewall_snippets
+
+- name: Read managed firewall base
+  ansible.builtin.slurp:
+    src: /etc/nftables.conf
+  register: adguardhome_firewall_base
+
+- name: Require non-destructive firewall with service snippet anchors
+  ansible.builtin.assert:
+    that:
+      - "'destroy table inet filter' in (adguardhome_firewall_base.content | b64decode)"
+      - "'flush ruleset' not in (adguardhome_firewall_base.content | b64decode)"
+      - "'*-input.nft' in (adguardhome_firewall_base.content | b64decode)"
+      - "'*-output.nft' in (adguardhome_firewall_base.content | b64decode)"
+    fail_msg: Apply networking-hardening first; never flush NetBird or Podman dynamic tables.
+
+- name: Inspect live AdGuard firewall exception
+  ansible.builtin.command:
+    argv: [/usr/bin/nft, list, table, inet, filter]
+  register: adguardhome_live_firewall
+  changed_when: false
+  check_mode: false
+
+- name: Validate persistent firewall
+  ansible.builtin.command:
+    argv: [/usr/bin/nft, --check, --file, /etc/nftables.conf]
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Apply AdGuard firewall without flushing other tables
+  ansible.builtin.command:
+    argv: [/usr/bin/nft, --file, /etc/nftables.conf]
+  when: >-
+    adguardhome_firewall_snippets.changed or
+    'ansible-adguardhome-doh' not in adguardhome_live_firewall.stdout or
+    'ansible-adguardhome-dns' not in adguardhome_live_firewall.stdout
+  changed_when: true
+
+- name: Check for changes to managed settings without rewriting runtime defaults
+  ansible.builtin.command:
+    argv: [/usr/local/lib/adguardhome/merge-config.py, --check, /etc/adguardhome/managed.yml, /var/lib/adguardhome/AdGuardHome.yaml]
+  register: adguardhome_config_check
+  changed_when: false
+  failed_when: adguardhome_config_check.rc not in [0, 2]
+  when: not ansible_check_mode
+
+- name: Reconcile configuration while AdGuard is stopped
+  when: not ansible_check_mode and adguardhome_config_check.rc == 2
+  block:
+    - name: Stop AdGuard before editing its configuration
+      ansible.builtin.systemd:
+        name: adguardhome.service
+        state: stopped
+    - name: Merge managed keys and preserve runtime configuration
+      ansible.builtin.command:
+        argv: [/usr/local/lib/adguardhome/merge-config.py, /etc/adguardhome/managed.yml, /var/lib/adguardhome/AdGuardHome.yaml]
+      changed_when: true
+      notify: Restart AdGuard Home
+
+- name: Apply proxy and AdGuard service changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start AdGuard Home
+  ansible.builtin.systemd:
+    name: adguardhome.service
+    enabled: true
+    state: started
+  when: not ansible_check_mode
+
+- name: Verify local AdGuard web service
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ adguardhome_http_port }}/control/status"
+    use_proxy: false
+    status_code: [200, 401]
+  register: adguardhome_health
+  until: adguardhome_health.status in [200, 401]
+  retries: 15
+  delay: 2
+  when: not ansible_check_mode
+
+- name: Verify AdGuard resolves DNS through its encrypted upstreams
+  ansible.builtin.command:
+    argv: [/usr/local/lib/adguardhome/check-dns.py, "{{ adguardhome_dns_port | string }}"]
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Verify the blocking filter has downloaded successfully
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ adguardhome_http_port }}/control/filtering/status"
+    use_proxy: false
+  register: adguardhome_filter_status
+  until: >-
+    adguardhome_filter_status.status == 200 and
+    (adguardhome_filter_status.json.filters | map(attribute='rules_count') | sum) > 0
+  retries: 15
+  delay: 4
+  when: not ansible_check_mode
+
+- name: Configure private password-protected Caddy UI
+  ansible.builtin.include_tasks: caddy.yml
+
+- name: Register AdGuard DNS with NetBird after service health verification
+  ansible.builtin.include_tasks: netbird.yml
+  when: adguardhome_manage_netbird | bool
+
+- name: Check for restic registration file
+  ansible.builtin.stat:
+    path: "{{ adguardhome_restic_files_path }}"
+  register: adguardhome_restic
+
+- name: Register AdGuard state and role settings for backup
+  ansible.builtin.lineinfile:
+    path: "{{ adguardhome_restic_files_path }}"
+    line: "{{ item }}"
+  loop: [/var/lib/adguardhome, /etc/adguardhome]
+  when: adguardhome_restic.stat.exists

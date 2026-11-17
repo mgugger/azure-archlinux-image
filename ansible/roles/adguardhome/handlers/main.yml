@@ -1,0 +1,19 @@
+---
+- name: Restart tinyproxy for AdGuard Home
+  ansible.builtin.systemd:
+    name: tinyproxy.service
+    state: restarted
+
+- name: Reload systemd for AdGuard Home
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Reload Caddy for AdGuard Home
+  ansible.builtin.systemd:
+    name: caddy.service
+    state: reloaded
+
+- name: Restart AdGuard Home
+  ansible.builtin.systemd:
+    name: adguardhome.service
+    state: restarted
