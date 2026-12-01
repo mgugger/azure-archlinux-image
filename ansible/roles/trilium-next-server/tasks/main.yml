@@ -49,10 +49,10 @@
   become: true
   become_user: "{{ yay_bin_aur_builder_user | default('aurbuilder') }}"
   environment:
-    http_proxy: "http://127.0.0.1:8888"
-    https_proxy: "http://127.0.0.1:8888"
-    HTTP_PROXY: "http://127.0.0.1:8888"
-    HTTPS_PROXY: "http://127.0.0.1:8888"
+    http_proxy: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    https_proxy: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    HTTP_PROXY: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    HTTPS_PROXY: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
   when: trilium_package_query.rc != 0
 
 - name: Ensure trilium service drop-in directory exists

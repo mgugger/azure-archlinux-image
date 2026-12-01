@@ -1,7 +1,16 @@
 ---
 papra_image: ghcr.io/papra-hq/papra:latest
+papra_cpu_quota: 75%
+papra_memory_high: 256M
+papra_memory_max: 512M
 papra_port: 1221
+papra_backend_port: 1222
+papra_idle_timeout: 10min
+papra_proxy_name: papra-proxy
+papra_healthcheck_path: /api/health
+papra_caddyfile: /etc/caddy/Caddyfile
 papra_documents_dir: /mnt/onedrive/Papra_Docs
+papra_documents_group: ""
 papra_database_dir: /var/lib/papra-db
 papra_tessdata_dir: /usr/share/tessdata
 papra_ocr_languages:
@@ -10,8 +19,10 @@ papra_trusted_origins: https://docs.example.com
 papra_app_base_url: https://docs.example.com
 papra_auth_secret: ""
 papra_document_encryption_keys: ""
+papra_document_encryption_enabled: true
 papra_environment_file: /etc/papra/papra.env
-papra_proxy_url: http://127.0.0.1:8888
+papra_proxy_url: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+papra_container_proxy_url: http://host.containers.internal:8888
 papra_onedrive_service: rclone-onedrive.service
 papra_onedrive_mount: /mnt/onedrive
 papra_restic_files_path: /etc/restic/root.files

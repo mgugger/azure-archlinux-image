@@ -1,0 +1,189 @@
+---
+- name: Inspect the existing Garage backup repository
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/rclone
+      - --config
+      - "{{ restic_garage_state_dir }}/rclone.conf"
+      - lsjson
+      - --stat
+      - "garage-backup-s3:{{ restic_garage_bucket }}/{{ restic_garage_prefix }}/config"
+  register: restic_garage_repository_stat
+  changed_when: false
+  failed_when: restic_garage_repository_stat.rc not in [0, 3]
+  no_log: true
+
+- name: Determine whether the repository config object exists
+  ansible.builtin.set_fact:
+    restic_garage_repository_exists: >-
+      {{ restic_garage_repository_stat.rc == 0 and
+         not (restic_garage_repository_stat.stdout | from_json).IsDir }}
+  no_log: true
+
+- name: Inspect a repository prefix without a config
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/rclone
+      - --config
+      - "{{ restic_garage_state_dir }}/rclone.conf"
+      - lsjson
+      - "garage-backup-s3:{{ restic_garage_bucket }}/{{ restic_garage_prefix }}"
+  register: restic_garage_prefix_stat
+  changed_when: false
+  failed_when: restic_garage_prefix_stat.rc not in [0, 3]
+  when: not restic_garage_repository_exists
+  no_log: true
+
+- name: Refuse to initialize over incomplete repository data
+  ansible.builtin.assert:
+    that:
+      - restic_garage_prefix_stat.rc == 3 or (restic_garage_prefix_stat.stdout | from_json | length == 0)
+    fail_msg: The Garage repository prefix contains data but has no config; investigate or restore it before continuing.
+  when: not restic_garage_repository_exists
+
+- name: Check for the Garage repository password
+  ansible.builtin.stat:
+    path: "{{ restic_config_dir }}/garage-password"
+  register: restic_garage_password_stat
+
+- name: Refuse to replace a missing password for an existing repository
+  ansible.builtin.assert:
+    that:
+      - restic_garage_password_stat.stat.exists or not restic_garage_repository_exists
+    fail_msg: Restore the existing Garage repository password to /etc/restic/garage-password before continuing.
+
+- name: Generate the new Garage repository password
+  ansible.builtin.command:
+    argv: [/usr/bin/openssl, rand, -hex, '32']
+  register: restic_garage_new_password
+  changed_when: false
+  when: not restic_garage_password_stat.stat.exists
+  no_log: true
+
+- name: Save the new Garage repository password
+  ansible.builtin.copy:
+    content: "{{ restic_garage_new_password.stdout }}\n"
+    dest: "{{ restic_config_dir }}/garage-password"
+    owner: "{{ restic_user }}"
+    group: "{{ restic_group }}"
+    mode: '0600'
+    force: false
+  when: not restic_garage_password_stat.stat.exists
+  no_log: true
+
+- name: Protect the Garage repository password
+  ansible.builtin.file:
+    path: "{{ restic_config_dir }}/garage-password"
+    owner: "{{ restic_user }}"
+    group: "{{ restic_group }}"
+    mode: '0600'
+    state: file
+
+- name: Read the provisioned Garage backup credentials
+  ansible.builtin.slurp:
+    src: "{{ restic_garage_state_dir }}/state.json"
+  register: restic_garage_state_raw
+  no_log: true
+
+- name: Extract the Garage backup credentials
+  ansible.builtin.set_fact:
+    restic_garage_key: "{{ (restic_garage_state_raw.content | b64decode | from_json)['garage-backup'] }}"
+  no_log: true
+
+- name: Configure direct S3 access for Restic
+  ansible.builtin.template:
+    src: garage.env.j2
+    dest: "{{ restic_config_dir }}/garage.env"
+    owner: "{{ restic_user }}"
+    group: "{{ restic_group }}"
+    mode: '0600'
+  no_log: true
+  diff: false
+
+- name: Initialize a new Garage repository
+  ansible.builtin.command:
+    argv: [/usr/bin/restic, init]
+  environment:
+    RESTIC_REPOSITORY: "{{ restic_garage_repository }}"
+    RESTIC_PASSWORD_FILE: "{{ restic_config_dir }}/garage-password"
+    AWS_ACCESS_KEY_ID: "{{ restic_garage_key.key_id }}"
+    AWS_SECRET_ACCESS_KEY: "{{ restic_garage_key.secret }}"
+    AWS_DEFAULT_REGION: garage
+    NO_PROXY: "localhost,127.0.0.1,::1"
+  when: not restic_garage_repository_exists
+  no_log: true
+
+- name: Verify the Garage repository and password
+  ansible.builtin.command:
+    argv: [/usr/bin/runuser, -u, "{{ restic_user }}", --, /usr/bin/restic, snapshots, --json]
+  environment:
+    RESTIC_REPOSITORY: "{{ restic_garage_repository }}"
+    RESTIC_PASSWORD_FILE: "{{ restic_config_dir }}/garage-password"
+    AWS_ACCESS_KEY_ID: "{{ restic_garage_key.key_id }}"
+    AWS_SECRET_ACCESS_KEY: "{{ restic_garage_key.secret }}"
+    AWS_DEFAULT_REGION: garage
+    NO_PROXY: "localhost,127.0.0.1,::1"
+  changed_when: false
+  no_log: true
+
+- name: Seed the Garage exclusion list
+  ansible.builtin.template:
+    src: garage.exclude.j2
+    dest: "{{ restic_config_dir }}/garage.exclude"
+    owner: "{{ restic_user }}"
+    group: "{{ restic_group }}"
+    mode: '0640'
+    force: false
+  when: not restic_application_backups | bool
+
+- name: Preserve shared application exclusions in the Garage backup
+  ansible.builtin.lineinfile:
+    path: "{{ restic_config_dir }}/garage.exclude"
+    line: "{{ item }}"
+    state: present
+  loop: "{{ ['.snapshots/*', '/etc/jellyfin', '/var/lib/jellyfin', '/var/backups/jellyfin-settings', '/var/lib/open-webui', open_webui_data_dir | default('/var/lib/open-webui') | regex_replace('/+$', ''), '/etc/open-webui'] | unique | list }}"
+  when: not restic_application_backups | bool
+
+- name: Install local-only source list helper
+  ansible.builtin.copy:
+    src: garage-sources.py
+    dest: /usr/local/lib/restic-garage-sources
+    owner: root
+    group: root
+    mode: '0755'
+  when: not restic_application_backups | bool
+
+- name: Register backup and Garage configuration
+  ansible.builtin.lineinfile:
+    path: "{{ restic_config_dir }}/{{ restic_instance_name }}.files"
+    line: "{{ item }}"
+  loop:
+    - "{{ restic_config_dir }}"
+    - /etc/garage
+  when: not restic_application_backups | bool
+
+- name: Install Garage backup units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - restic-garage.service
+    - restic-garage.timer
+    - restic-garage-prune.service
+    - restic-garage-prune.timer
+  notify: Reload systemd daemon
+
+- name: Apply Restic service changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable the Garage backup and retention schedules
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop:
+    - restic-garage.timer
+    - restic-garage-prune.timer

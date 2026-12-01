@@ -1,0 +1,16 @@
+[Unit]
+Description=Prune Open WebUI UV download cache
+
+[Service]
+Type=oneshot
+User=open-webui
+Group=open-webui
+Environment=UV_CACHE_DIR={{ open_webui_cache_dir }}
+ExecStart=/usr/bin/uv cache prune --cache-dir {{ open_webui_cache_dir }}
+Nice=19
+IOSchedulingClass=idle
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths={{ open_webui_cache_dir }}
+NoNewPrivileges=yes

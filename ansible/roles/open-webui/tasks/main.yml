@@ -8,6 +8,10 @@
       - open_webui_port | string is match('^[0-9]+$')
       - open_webui_port | int > 1024
       - open_webui_port | int < 65536
+      - open_webui_backend_port | int > 1024
+      - open_webui_backend_port | int < 65536
+      - open_webui_backend_port | int != open_webui_port | int
+      - open_webui_idle_timeout is match('^[1-9][0-9]*(s|min|h)$')
       - open_webui_bifrost_url is match('^https?://[a-zA-Z0-9.-]+(:[0-9]+)?/openai/v1$')
       - (open_webui_bifrost_url | urlsplit('hostname')) == '127.0.0.1' or (open_webui_bifrost_url | urlsplit('scheme')) == 'https'
       - open_webui_admin_email is match('^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9.-]+$')
@@ -29,6 +33,12 @@
   loop: "{{ open_webui_prerequisites.results }}"
   loop_control:
     label: "{{ item.item }}"
+
+- name: Install Open WebUI activation health-check dependency
+  community.general.pacman:
+    name: curl
+    state: present
+    update_cache: false
 
 - name: Install Open WebUI from AUR
   ansible.builtin.include_role:
@@ -61,14 +71,16 @@
 
 - name: Ensure private Open WebUI state and cache exist
   ansible.builtin.file:
-    path: "{{ item }}"
+    path: "{{ item.path }}"
     state: directory
     owner: open-webui
     group: open-webui
-    mode: '0700'
+    mode: "{{ item.mode }}"
   loop:
-    - "{{ open_webui_data_dir }}"
-    - /var/cache/open-webui
+    - { path: "{{ open_webui_data_dir }}", mode: '0750' }
+    - { path: "{{ open_webui_cache_dir }}", mode: '0750' }
+    - { path: "{{ open_webui_tool_dir }}", mode: '0700' }
+    - { path: "{{ open_webui_tool_bin_dir }}", mode: '0700' }
   when: not ansible_check_mode or aur_package_query.rc == 0
 
 - name: Check for persistent Open WebUI bootstrap credentials
@@ -111,6 +123,54 @@
 - name: Configure Open WebUI gateway trust and environment
   ansible.builtin.import_tasks: configure.yml
 
+- name: Read managed Open WebUI tool version
+  ansible.builtin.slurp:
+    path: "{{ open_webui_version_file }}"
+  register: open_webui_installed_version
+  failed_when: false
+
+- name: Install Open WebUI into a persistent UV tool environment
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/uv
+      - tool
+      - install
+      - --force
+      - --python
+      - '3.11'
+      - "open-webui=={{ open_webui_package_version.stdout.split()[1].rsplit('-', 1)[0] }}"
+  become_user: open-webui
+  environment:
+    UV_CACHE_DIR: "{{ open_webui_cache_dir }}"
+    UV_TOOL_DIR: "{{ open_webui_tool_dir }}"
+    UV_TOOL_BIN_DIR: "{{ open_webui_tool_bin_dir }}"
+    HTTP_PROXY: "{{ open_webui_proxy_url }}"
+    HTTPS_PROXY: "{{ open_webui_proxy_url }}"
+  register: open_webui_tool_install
+  when: >-
+    (open_webui_installed_version.content | default('') | b64decode | trim) !=
+    (open_webui_package_version.stdout.split()[1].rsplit('-', 1)[0])
+  notify: Restart Open WebUI
+
+- name: Record managed Open WebUI tool version
+  ansible.builtin.copy:
+    dest: "{{ open_webui_version_file }}"
+    content: "{{ open_webui_package_version.stdout.split()[1].rsplit('-', 1)[0] }}\n"
+    owner: open-webui
+    group: open-webui
+    mode: '0600'
+  when: open_webui_tool_install is changed
+
+- name: Clear stale UV package downloads after tool installation
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/uv
+      - cache
+      - clean
+      - --cache-dir
+      - "{{ open_webui_cache_dir }}"
+  when: open_webui_tool_install is changed
+
 - name: Configure loopback-only Open WebUI service
   ansible.builtin.template:
     src: service.conf.j2
@@ -118,31 +178,69 @@
     owner: root
     group: root
     mode: '0644'
-  vars:
-    open_webui_version: "{{ open_webui_package_version.stdout.split()[1].rsplit('-', 1)[0] }}"
   when: not ansible_check_mode or aur_package_query.rc == 0
   notify:
     - Reload systemd for Open WebUI
     - Restart Open WebUI
+    - Reconfigure Open WebUI activation
+
+- name: Install Open WebUI activation socket
+  ansible.builtin.template:
+    src: open-webui-proxy.socket.j2
+    dest: /etc/systemd/system/open-webui-proxy.socket
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload systemd for Open WebUI
+    - Reconfigure Open WebUI activation
+
+- name: Install Open WebUI activation proxy
+  ansible.builtin.template:
+    src: open-webui-proxy.service.j2
+    dest: /etc/systemd/system/open-webui-proxy.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload systemd for Open WebUI
+    - Reconfigure Open WebUI activation
+
+- name: Install Open WebUI cache pruning service
+  ansible.builtin.template:
+    src: open-webui-cache-prune.service.j2
+    dest: /etc/systemd/system/open-webui-cache-prune.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd for Open WebUI
+
+- name: Install Open WebUI cache pruning timer
+  ansible.builtin.template:
+    src: open-webui-cache-prune.timer.j2
+    dest: /etc/systemd/system/open-webui-cache-prune.timer
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd for Open WebUI
 
 - name: Apply Open WebUI service changes before starting
   ansible.builtin.meta: flush_handlers
 
-- name: Enable and start Open WebUI
+- name: Disable direct Open WebUI boot activation
   ansible.builtin.systemd:
     name: open-webui.service
-    enabled: true
-    state: started
+    enabled: false
   when: not ansible_check_mode
 
-- name: Wait for Open WebUI health including initial Python environment installation
-  ansible.builtin.uri:
-    url: "http://127.0.0.1:{{ open_webui_port }}/health"
-    use_proxy: false
-  register: open_webui_health
-  until: open_webui_health.status == 200
-  retries: 180
-  delay: 10
+- name: Enable Open WebUI activation and cache maintenance
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop:
+    - open-webui-proxy.socket
+    - open-webui-cache-prune.timer
   when: not ansible_check_mode
 
 - name: Configure the internal Open WebUI Caddy site
@@ -156,21 +254,6 @@
 
 - name: Apply Open WebUI Caddy route
   ansible.builtin.meta: flush_handlers
-
-- name: Check for restic backup registration
-  ansible.builtin.stat:
-    path: "{{ open_webui_restic_files_path }}"
-  register: open_webui_restic_stat
-
-- name: Register Open WebUI database and configuration for backup
-  ansible.builtin.lineinfile:
-    path: "{{ open_webui_restic_files_path }}"
-    line: "{{ item }}"
-  loop:
-    - "{{ open_webui_data_dir }}"
-    - /etc/open-webui
-    - "{{ open_webui_caddyfile }}"
-  when: open_webui_restic_stat.stat.exists
 
 - name: Report Open WebUI administrator bootstrap
   ansible.builtin.debug:

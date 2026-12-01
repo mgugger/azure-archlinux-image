@@ -1,6 +1,6 @@
 [Unit]
-After=systemd-resolved.service nftables.service
-Wants=systemd-resolved.service
+After=network-online.target systemd-resolved.service nftables.service
+Wants=network-online.target systemd-resolved.service
 
 [Service]
 User={{ netbird_client_user }}
@@ -28,3 +28,8 @@ RuntimeDirectoryMode=0700
 StateDirectory=
 StateDirectory=netbird-client
 StateDirectoryMode=0700
+CPUQuota=75%
+MemoryHigh=128M
+MemoryMax=256M
+TasksMax=128
+OOMPolicy=stop

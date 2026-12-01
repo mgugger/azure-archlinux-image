@@ -12,3 +12,10 @@ RestartSec=5s
 # DNS uses an unprivileged port; DHCP and raw sockets are not needed.
 AmbientCapabilities=
 CapabilityBoundingSet=
+Environment=GOMEMLIMIT={{ adguardhome_go_memory_limit }}
+Environment=GOGC=50
+CPUQuota={{ adguardhome_cpu_quota }}
+MemoryHigh={{ adguardhome_memory_high }}
+MemoryMax={{ adguardhome_memory_max }}
+TasksMax=256
+OOMPolicy=stop

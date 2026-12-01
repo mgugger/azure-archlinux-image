@@ -1,15 +1,29 @@
 [Unit]
 Description=Papra Document Management
+StopWhenUnneeded=yes
 Wants=network-online.target
 After=network-online.target {{ papra_onedrive_service }}
 Requires={{ papra_onedrive_service }}
+{% if papra_documents_group %}
+BindsTo={{ papra_onedrive_service }}
+PartOf={{ papra_onedrive_service }}
+{% endif %}
 
 [Container]
 Image={{ papra_image }}
 ContainerName=papra
 HttpProxy=false
-PublishPort={{ papra_port }}:1221
+Environment=HTTP_PROXY={{ papra_container_proxy_url }}
+Environment=HTTPS_PROXY={{ papra_container_proxy_url }}
+Environment=NO_PROXY=localhost,127.0.0.1,::1
+Environment=NODE_USE_ENV_PROXY=1
+PublishPort=127.0.0.1:{{ papra_backend_port }}:1221
+{% if papra_documents_group %}
+GroupAdd={{ ansible_facts.getent_group[papra_documents_group][1] }}
+Volume={{ papra_documents_dir }}:/papra-docs
+{% else %}
 Volume={{ papra_documents_dir }}:/papra-docs:U
+{% endif %}
 Volume={{ papra_database_dir }}:/papra-db:U
 Volume={{ papra_tessdata_dir }}:/usr/local/share/tessdata:ro
 EnvironmentFile={{ papra_environment_file }}
@@ -18,7 +32,7 @@ Environment=TRUSTED_ORIGINS={{ papra_trusted_origins }}
 Environment=APP_BASE_URL={{ papra_app_base_url }}
 Environment=DOCUMENT_STORAGE_FILESYSTEM_ROOT=/papra-docs
 Environment=DATABASE_URL=file:///papra-db/papra.sqlite
-Environment=DOCUMENT_STORAGE_ENCRYPTION_IS_ENABLED=true
+Environment=DOCUMENT_STORAGE_ENCRYPTION_IS_ENABLED={{ papra_document_encryption_enabled | bool | ternary('true', 'false') }}
 {% for language in papra_ocr_languages %}
 Environment=DOCUMENTS_OCR_LANGUAGES[{{ loop.index0 }}]={{ language }}
 {% endfor %}
@@ -27,7 +41,11 @@ Environment=DOCUMENTS_OCR_LANGUAGES[{{ loop.index0 }}]={{ language }}
 Environment="HTTP_PROXY={{ papra_proxy_url }}"
 Environment="HTTPS_PROXY={{ papra_proxy_url }}"
 ExecStartPre=/usr/bin/mountpoint -q {{ papra_onedrive_mount }}
-Restart=always
-
-[Install]
-WantedBy=multi-user.target
+SuccessExitStatus=143 SIGTERM
+Restart=on-failure
+NoNewPrivileges=true
+CPUQuota={{ papra_cpu_quota }}
+MemoryHigh={{ papra_memory_high }}
+MemoryMax={{ papra_memory_max }}
+TasksMax=256
+OOMPolicy=stop

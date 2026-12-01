@@ -1,0 +1,25 @@
+[Unit]
+Description=Application-aware Restic backup to {{ item.job }}
+{% if 'papra-documents' in restic_backup_jobs[item.job].apps %}
+Requires={{ papra_onedrive_service | default('rclone-media.service') }}
+After={{ papra_onedrive_service | default('rclone-media.service') }}
+RequiresMountsFor={{ papra_onedrive_mount | default('/mnt/media') }}
+{% endif %}
+{% if 'immich' in restic_backup_jobs[item.job].apps %}
+Requires=immich-compose.service
+After=immich-compose.service
+{% endif %}
+
+[Service]
+RuntimeDirectory=
+RuntimeDirectory=restic-app-%N
+RuntimeDirectoryMode=0750
+TimeoutStartSec=2h
+ExecStartPre=
+ExecStartPre=+/usr/bin/python3 /usr/local/lib/restic-prepare-apps {{ restic_config_dir }}/app-jobs.json {{ item.job }} {{ restic_backup_staging_dir }}/%N /run/restic-app-%N {{ restic_user }}
+ExecStart=
+ExecStart=/usr/bin/restic --retry-lock {{ restic_retry_lock }} backup \
+{% for app in restic_backup_jobs[item.job].apps %}
+  --files-from-verbatim /run/restic-app-%N/{{ app }}.files \
+{% endfor %}
+  --exclude-file /run/restic-app-%N/exclude --tag application-backup --tag {{ item.job }}

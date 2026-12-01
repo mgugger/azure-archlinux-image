@@ -9,6 +9,7 @@ fi
 arch-chroot "${MOUNT_ROOT}" bash -c '
     systemctl unmask cloud-init.target cloud-init-local.service cloud-init-network.service cloud-init-main.service cloud-final.service
     systemctl enable sshd
+    systemctl enable linux-modules-cleanup.service
     systemctl enable cloud-init-local.service
     systemctl enable cloud-init-main.service
     systemctl enable cloud-init-network.service

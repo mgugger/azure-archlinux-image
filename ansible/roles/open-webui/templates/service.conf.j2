@@ -3,15 +3,33 @@ Requires=
 After=
 After=network-online.target tinyproxy.service
 Wants=network-online.target
+StopWhenUnneeded=yes
 
 [Service]
 EnvironmentFile=/etc/open-webui/secret.env
 WorkingDirectory={{ open_webui_data_dir }}
 ExecStart=
-ExecStart=/usr/bin/uvx --python 3.11 open-webui@{{ open_webui_version }} serve --host 127.0.0.1 --port {{ open_webui_port }}
+ExecStart={{ open_webui_tool_dir }}/open-webui/bin/open-webui serve --host 127.0.0.1 --port {{ open_webui_backend_port }}
+Environment=UV_CACHE_DIR={{ open_webui_cache_dir }}
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectHome=true
 ProtectSystem=strict
-ReadWritePaths={{ open_webui_data_dir }} /var/cache/open-webui
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+ReadWritePaths={{ open_webui_data_dir }} {{ open_webui_cache_dir }}
+CPUQuota={{ open_webui_cpu_quota }}
+MemoryHigh={{ open_webui_memory_high }}
+MemoryMax={{ open_webui_memory_max }}
+TasksMax=256
+OOMPolicy=stop

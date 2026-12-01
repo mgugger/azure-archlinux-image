@@ -1,0 +1,117 @@
+---
+- name: Validate application backup routing
+  ansible.builtin.assert:
+    that:
+      - restic_backup_jobs.keys() | sort == ['garage', 'onedrive']
+      - restic_backup_apps.keys() | select('match', '^[a-z0-9][a-z0-9-]*$') | list | length == restic_backup_apps | length
+      - restic_backup_staging_dir is match('^/[a-zA-Z0-9_/-]+$')
+
+- name: Validate selected backup applications and retention
+  ansible.builtin.assert:
+    that:
+      - item.value.apps | length > 0
+      - item.value.apps | difference(restic_backup_apps.keys() | list) | length == 0
+      - item.value.keep | length > 0
+      - item.value.keep.keys() | difference(['hourly', 'daily', 'weekly', 'monthly', 'yearly']) | length == 0
+      - item.value.keep.values() | map('int') | min > 0
+  loop: "{{ restic_backup_jobs | dict2items }}"
+
+- name: Create application manifest directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: "{{ restic_group }}"
+    mode: '0750'
+  loop:
+    - "{{ restic_config_dir }}/apps"
+    - "{{ restic_config_dir }}/jobs"
+    - "{{ restic_backup_staging_dir }}"
+
+- name: Generate per-application source manifests including disabled references
+  ansible.builtin.template:
+    src: app.files.j2
+    dest: "{{ restic_config_dir }}/apps/{{ item.key }}.files"
+    owner: root
+    group: "{{ restic_group }}"
+    mode: '0640'
+  loop: "{{ restic_backup_apps | dict2items }}"
+
+- name: Generate per-application content exclusions
+  ansible.builtin.template:
+    src: app.exclude.j2
+    dest: "{{ restic_config_dir }}/apps/{{ item.key }}.exclude"
+    owner: root
+    group: "{{ restic_group }}"
+    mode: '0640'
+  loop: "{{ restic_backup_apps | dict2items }}"
+
+- name: Seed independent destination content exclusions
+  ansible.builtin.copy:
+    content: ".snapshots/*\n"
+    dest: "{{ restic_config_dir }}/jobs/{{ item }}.exclude"
+    owner: root
+    group: "{{ restic_group }}"
+    mode: '0640'
+    force: false
+  loop: "{{ restic_backup_jobs.keys() | list }}"
+
+- name: Generate application backup preparation configuration
+  ansible.builtin.template:
+    src: app-jobs.json.j2
+    dest: "{{ restic_config_dir }}/app-jobs.json"
+    owner: root
+    group: "{{ restic_group }}"
+    mode: '0640'
+    validate: /usr/bin/python3 -m json.tool %s
+
+- name: Install application database preparation helper
+  ansible.builtin.copy:
+    src: prepare-apps.py
+    dest: /usr/local/lib/restic-prepare-apps
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Create application backup service override directories
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.d"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - "restic@{{ restic_instance_name }}.service"
+    - "restic-no-proxy@{{ restic_instance_name }}.service"
+    - restic-garage.service
+    - "restic-forget-and-prune@{{ restic_instance_name }}.service"
+    - restic-garage-prune.service
+
+- name: Route backup services to their selected application manifests
+  tags: [backup-routing]
+  ansible.builtin.template:
+    src: app-backup.conf.j2
+    dest: "/etc/systemd/system/{{ item.unit }}.d/30-app-backup.conf"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - {unit: "restic@{{ restic_instance_name }}.service", job: onedrive}
+    - {unit: "restic-no-proxy@{{ restic_instance_name }}.service", job: onedrive}
+    - {unit: restic-garage.service, job: garage}
+  notify: Reload systemd daemon
+
+- name: Configure destination-specific retention
+  ansible.builtin.template:
+    src: app-retention.conf.j2
+    dest: "/etc/systemd/system/{{ item.unit }}.d/30-app-retention.conf"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - {unit: "restic-forget-and-prune@{{ restic_instance_name }}.service", job: onedrive}
+    - {unit: restic-garage-prune.service, job: garage}
+  notify: Reload systemd daemon
+
+- name: Apply application backup configuration before starting timers
+  ansible.builtin.meta: flush_handlers

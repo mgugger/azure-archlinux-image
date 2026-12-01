@@ -71,7 +71,7 @@ Deploy with the existing Bicep templates:
 az deployment group create \
   --resource-group <rg> \
   --template-file bicep/main.bicep \
-  --parameters baseName=myvm pubkeydata="$(cat ~/.ssh/id_rsa.pub)" \
+  --parameters baseName=myvm pubkeydata="$(cat ~/.ssh/id_ed25519.pub)" \
                vm_admin_name=$(whoami) local_public_ip=$(curl -s ifconfig.me)
 ```
 
@@ -122,8 +122,11 @@ All other public main-domain paths return 404; Vaultwarden admin returns 403.
 On the WAN address, HTTP port 80 redirects only the two public hostnames. NetBird's STUN/WireGuard
 transport ports remain separate from the HTTPS application policy.
 
-All sites use standard **HTTP 80 / HTTPS 443**. Public sites bind only to
-`caddy_public_bind_addresses` (normally the WAN NIC's local addresses behind
+All sites use standard **HTTP 80 / HTTPS 443**. Public-facing listeners enforce **TLS 1.3 only**
+(`0rtt off`, `strict_sni_host on`, hybrid post-quantum `x25519mlkem768 x25519` key exchange, and
+ECDSA P-384 or RSA-4096 keys via `caddy_public_key_type` / `netbird_tls_key_type` for Let's Encrypt
+certificates), while internal NetBird sites use Caddy's `tls internal` CA for full browser compatibility.
+Public sites bind only to `caddy_public_bind_addresses` (normally the WAN NIC's local addresses behind
 Azure NAT, optionally also an existing management-VPN address),
 and private sites bind only to `caddy_internal_bind_addresses` (NetBird IPv4/IPv6
 addresses). No wildcard web sockets mix the two groups. Internal HTTP redirects
@@ -149,7 +152,6 @@ The following URLs are documentation examples, not deployment settings:
 | `https://example.com/note/` | Trilium; `/note` stripped; NetBird only |
 | `https://example.com/vault/` | Vaultwarden; same URL internally and externally |
 | `https://example.com/vault/admin` | Vaultwarden admin; NetBird only |
-| `https://home.example.com/audiobookshelf/` | Audiobookshelf |
 | `https://home.example.com/admin/` | Cockpit |
 | `https://home.example.com/vault/admin` | Vaultwarden admin |
 | `https://home.example.com/` | Existing home page |
@@ -168,6 +170,20 @@ addresses with the **same Let's Encrypt certificate**. `/vault/` works on both;
 address for enrolled clients and to the public address for external clients.
 The existing `home` name remains an internal-CA alias for its private routes.
 
+### Runtime resource management
+
+The image roles defer application services until `network-online.target` and set
+CPU, memory, and task ceilings appropriate for the measured two-vCPU/four-GiB
+deployment. Open WebUI is installed into one persistent UV tool environment,
+uses a systemd socket proxy to stop while idle, and prunes its download cache
+weekly. A package update replaces that tool environment and clears stale UV
+downloads. Caddy remains resident because it owns the TLS listeners.
+
+The `host-maintenance` role bounds journald to 1 GiB and seven days, filters
+audit watches for paths missing from this Linux image, removes Audiobookshelf,
+repairs pacman-auto-update orphan argument handling, removes orphan packages,
+and clears the Pacman download cache after updates.
+
 Additional internal hostnames use `tls internal`; the shared primary hostname
 uses its public certificate even when accessed internally. Caddy generates/renews leaf certificates
 and reuses its persistent CA. The role exports the **public root certificate**
@@ -183,19 +199,46 @@ ensure `/var/lib/caddy` is backed up and protect restic credentials accordingly.
 
 Repository hostnames and email addresses are reserved examples. Keep real values
 in a private file **outside the repository**, such as
-`$HOME/.config/azure-archlinux-image/host.yml`, with mode `0600`. Either pass
-`-e @/absolute/path/to/host.yml` or export the following before any playbook run:
+`$HOME/.config/azure-archlinux-image/host.yml`, with mode `0600`. The managed
+inventory reads this default path before connecting. To use a different file,
+export the following before any playbook run:
 
 ```bash
 export AZURE_ARCHLINUX_HOST_VARS="$HOME/.config/azure-archlinux-image/host.yml"
 ```
 
-The playbook loads that file even for tagged runs. Caddy refuses to deploy the
+The inventory reads its `private_deployment` mapping for host addresses, SSH
+user, service endpoints, Grafana tenant settings and backup jobs. Main-server
+playbooks also load the top-level vars when `AZURE_ARCHLINUX_HOST_VARS` is set,
+including on tagged runs. Caddy refuses to deploy the
 example public hostname, preventing an unconfigured run from replacing a real
 site. Include `caddy_public_domain`, `caddy_acme_email`, `caddy_internal_sites`,
 `netbird_domain`, `netbird_client_management_url`, and `open_webui_domain` in your
 private vars. Also set application base URLs/trusted origins and deployment-specific
 `bifrost_proxy_domains` there when applicable. Never commit the private file.
+For the managed inventory, provide a mapping such as:
+
+```yaml
+private_deployment:
+  hub_ip: 100.64.0.10
+  oracle_1_ip: 100.64.0.11
+  oracle_2_ip: 100.64.0.12
+  ssh_user: example
+  wireguard_mobile_path: /home/example/wg_mobile
+  garage_domain: garage.example.com
+  rclone_garage_domain: rclone.example.com
+  grafana_metrics_id: "your-metrics-tenant"
+  grafana_metrics_url: https://metrics.example.com/api/prom/push
+  grafana_logs_id: "your-logs-tenant"
+  grafana_logs_url: https://logs.example.com/loki/api/v1/push
+  adguard_remote_uis:
+    - {hostname: dns1.example.com, upstream: "100.64.0.11:3001"}
+    - {hostname: dns2.example.com, upstream: "100.64.0.12:3001"}
+  restic_backup_jobs:
+    garage: {apps: [system], keep: {daily: 7}}
+    onedrive: {apps: [system], keep: {daily: 30}}
+```
+
 Review `ansible/roles/caddy/defaults/main.yml` for the full site structure. Set
 `caddy_public_bind_addresses`, `caddy_internal_bind_addresses`, and
 `caddy_netbird_interface` in the private vars file; networking-hardening and Caddy
@@ -297,23 +340,25 @@ to apply.
 
 ## Recreating Immich, Papra, and OneDrive mounts
 
-The opt-in roles in [ansible/local.yml](ansible/local.yml) reproduce the
-a rootful Podman and rclone setup:
+The roles in [ansible/local.yml](ansible/local.yml) reproduce the rootful
+Podman and rclone setup:
 
 | Role | Services | Persistent storage |
 |------|----------|--------------------|
 | `rclone-onedrive` | `rclone-onedrive`, `rclone-media` | `onedrive_media:` at `/mnt/onedrive`; `onedrive_media_crypt:` at `/mnt/media` |
 | `immich` | `immich-compose` | Originals at `/mnt/media/Pictures`; local thumbnails/previews at `/var/lib/immich-thumbs`; PostgreSQL at `/etc/containers/systemd/immich/postgres`; Podman model-cache volume |
-| `papra` | `papra` (generated from a Quadlet) | Documents at `/mnt/onedrive/Papra_Docs`; SQLite at `/var/lib/papra-db` |
+| `papra` | `papra-proxy.socket`, `papra-proxy.service`, `papra` (Quadlet) | vm-hub documents at `/mnt/media/Documents`; SQLite at `/var/lib/papra-db` |
 
 Role defaults expose image versions, paths, ports, proxies, and mount flags.
 Immich retains `v3`, the inspected PostgreSQL/Valkey image digests, port 2283,
 and the `10.89.0.0/24` bridge with gateway `10.89.0.1` on `podman1`. The
 `containers.podman.podman_network` module manages that bridge; Compose treats it
 as external so stopping Immich does not remove it.
-Papra retains its `latest` image, port 1221, configured URLs, encrypted document
-storage, and English-only OCR. Its language data comes from Arch's
-`tesseract-data-eng` package rather than a manually downloaded file.
+On vm-hub, Papra uses `/mnt/media/Documents`, disables Papra-level encryption
+after migration, and configures English, German and Spanish OCR. The media
+mount encrypts the files remotely. The container uses the host proxy through
+`host.containers.internal`; Tinyproxy allows the default Podman bridge and
+`cdn.jsdelivr.net` for Tesseract.js language data.
 
 ### Credentials and restoration
 
@@ -408,16 +453,19 @@ it configures the host/container proxy ACL, registry/model/OneDrive allowlist,
 and the container-to-proxy firewall rule. Apply the `caddy` role for the managed
 public/internal application sites described above; configure private DNS separately.
 
-Uncomment the three tagged role entries in `ansible/local.yml`, retaining the
-order **rclone-onedrive, immich, papra**. On an already provisioned host:
+The managed inventory assigns vm-hub to `role_rclone_onedrive` and `role_papra`;
+assign `role_immich` separately if its role should also manage the host. The
+playbook retains the order **rclone-onedrive, immich, papra**. On an already
+provisioned host, use the managed inventory rather than the ad-hoc inventory
+shown elsewhere:
 
 ```bash
 env LANG=C.UTF-8 LC_ALL=C.UTF-8 ansible-playbook \
-  -i '192.0.2.10,' -u operator ansible/local.yml --tags apps --check
+  -i ansible/inventory/nodes.yml ansible/local.yml --tags apps --check
 
 # Apply after reviewing the check-mode output:
 env LANG=C.UTF-8 LC_ALL=C.UTF-8 ansible-playbook \
-  -i '192.0.2.10,' -u operator ansible/local.yml --tags apps
+  -i ansible/inventory/nodes.yml ansible/local.yml --tags apps
 ```
 
 `apps.local.yml` is loaded automatically even for tagged runs.
@@ -426,9 +474,30 @@ roles first. rclone runs as root, matching the existing system services, with
 `--allow-other` so containers can access the mounts. `Type=notify` waits for each
 FUSE mount to be ready before dependent applications start; both applications
 also check that their cloud mountpoint is actually mounted. The cache remains
-at `/mnt/arch-var/rclone-cache-onedrive` and must have sufficient local space.
-Papra's generated service is enabled via the Quadlet's `[Install]` section,
-not `systemctl enable` on a generated unit.
+at `/mnt/arch-var/rclone-cache-onedrive`. Media uses a write-only disk cache;
+OneDrive retains read caching. Both use reduced soft cache targets and a
+512 MiB minimum-free-space target. Open files and pending uploads can still
+exceed those limits, so the filesystem must have enough space. Do not delete
+the cache: it can contain files not yet uploaded.
+Papra uses `systemd-socket-proxyd` on-demand activation: only `papra-proxy.socket`
+(`127.0.0.1:1221`) is boot-enabled, waking `papra.service` on `127.0.0.1:1222`
+when an HTTP request arrives and stopping the container after 10 minutes of
+inactivity via `StopWhenUnneeded=yes`.
+
+To apply proxy, firewall, rclone and Papra changes on vm-hub, first supply the
+existing Papra secrets and the deployment's private Caddy listener variables
+as described above. Pause writes, check both rclone services have no queued
+uploads, then run:
+
+```bash
+ansible-playbook -i ansible/inventory/nodes.yml ansible/local.yml --limit vm-hub \
+  --tags proxy,firewall,rclone-onedrive,papra -K
+```
+
+Changing the mount units restarts both mounts and can interrupt their consumers.
+The proxy rule allows default-bridge containers to reach only the host proxy;
+Tinyproxy's domain allowlist still applies. Reprocessing Papra documents is
+separate from applying these settings.
 
 Run the focused template/configuration tests with:
 
@@ -600,7 +669,7 @@ restic when its file list exists.
 
 The role installs persistent firewall snippets with these exceptions:
 
-- Inbound UDP **51821** for the client, distinct from existing `wg0`/51820.
+- Inbound UDP **51821** for the client.
 - WAN TCP **443** and UDP **only for the dedicated `netbird-client` UID**.
   STUN/ICE and QUIC use ephemeral source ports, so restricting all userspace UDP
   to the WireGuard source port breaks discovery. The daemon explicitly unsets
@@ -627,8 +696,284 @@ permit the peer connection. The destination-domain allowlist remains enforced.
 Use `tinyproxy_netbird_interfaces` and `tinyproxy_netbird_allowed_clients` in
 private host vars to select other interfaces or restrict access to specific
 peer IPs/CIDRs. The default listener is IPv4 (`tinyproxy_listen_address: 0.0.0.0`).
-Remote services can set their proxy URL to the proxy VM's NetBird address; keep
-internal service hostnames in their `NO_PROXY` settings.
+Applications use the short DNS name `http://proxy:8888` by default. Manage a
+`proxy` DNS record in the NetBird search domain (or the joined search domain)
+so it can be repointed between proxy VMs without changing service units. Keep
+internal service hostnames in `NO_PROXY`.
+
+To run the proxy on a separate Oracle/Red Hat VM, add it to a
+`tinyproxy_servers` inventory group in `ansible/inventory/nodes.yml`, join it
+to NetBird, and run:
+
+```bash
+ansible-playbook -i ansible/inventory/nodes.yml ansible/tinyproxy-server.yml
+```
+
+The role binds only to the VM's `wt0` NetBird address, installs Tinyproxy from
+Oracle Linux's EPEL repository, and uses the same allowlist/default-deny model.
+Add deployment-specific upstream domains to
+`tinyproxy_server_allowed_domains` before switching DNS. Tinyproxy remains a
+resident service: it has no systemd file-descriptor activation support, its
+steady-state footprint is small, and a socket proxy would add startup latency
+without meaningful savings on a shared outbound gateway. Before changing the
+`proxy` DNS record, ensure the NetBird access policy exposes TCP 8888 from
+application peers to the proxy peer; changing DNS alone cannot override an ACL.
+
+### Oracle Linux edge nodes
+
+`ansible/inventory/nodes.yml` is the inventory for `vm-hub` and the two Oracle
+Linux routing peers. Its `role_*` groups assign the currently enabled roles:
+`main_app_servers` supplies the main-server roles and `oracle_edges` supplies
+`oracle-edge` and the Oracle-specific AdGuard Home tasks. Change group
+membership to change assignments; roles execute in playbook order. Empty role
+groups remain opt-in, even if a service is already running. The empty
+`tinyproxy_servers` group does not assign that role to either edge.
+The inventory aliases for the Oracle peers are `oracle-1` and `oracle-2`;
+use those names with `--limit`.
+
+Run all assigned roles with `ansible/site.yml`, or use the existing
+`ansible/local.yml`, `ansible/oracle-edges.yml`, and
+`ansible/tinyproxy-server.yml` entry points for their respective host groups.
+For example:
+
+```bash
+ansible-playbook -i ansible/inventory/nodes.yml ansible/site.yml --list-hosts
+ansible-playbook -i ansible/inventory/nodes.yml ansible/oracle-edges.yml -K
+```
+
+The Oracle `oracle-edge` role installs Grafana
+Alloy from Grafana's signed RPM repository and preserves the existing Grafana
+Cloud token locally without placing it in the repository. It exports a
+reduced Linux integration metric set every 60 seconds and warning-or-higher
+journald entries, with bounded remote-write queues for low memory use.
+
+DNF upgrades run nightly from a locked systemd service. Each host has a distinct
+base time and a randomized 30-minute delay; the current windows are 01:00–01:30
+and 02:30–03:00. After a successful upgrade, the host reboots only when
+`needs-restarting --reboothint` reports that a reboot is required.
+
+The role also rescans OCI boot volumes, grows the root LVM/XFS filesystem, and
+reclaims Oracle's optional `/var/oled` enhanced-diagnostics volume. On these
+stateless routing peers that removes PCP/kdump and assigns the OLED LV's 15 GiB
+to `/`. This is controlled by `oracle_edge_reclaim_oled`; leave it disabled if
+kernel crash/Oracle diagnostic retention is required.
+
+For the one-GiB edge instances, the role also removes unused OCI Agent, Ksplice,
+iSCSI/NFS, Bluetooth, scheduler, storage-daemon, rsyslog, and desktop packages;
+disables their units; keeps approximately 3 GiB of disk-backed emergency swap,
+sizes zram to one RAM equivalent with higher priority, and caps Alloy plus the
+NetBird Go runtime. Core routing, firewall, time synchronization, SSH, journald,
+OCI network tuning, monitoring, and the optional Tinyproxy remain.
+
+Local recovery on Oracle edge VMs can optionally use
+`oracle_edge_console_2fa_enabled=true`. This creates a non-SSH account with a
+password plus local OATH-TOTP requirement for serial/TTY login. Sudo remains
+password-only, including sudo invoked after SSH key authentication. Supply
+`oracle_edge_console_password` and `oracle_edge_totp_base32` from a private vars
+file or one-time command; neither is stored in the repository. The account is
+explicitly denied by SSH, and SSH remains public-key-only.
+
+The OCI inventory SSH account comes from private vars; copy-on-first-apply preserves the
+existing `opc` cloud-init public key. SSH password and keyboard-interactive auth
+remain disabled. Because local sudo requires password plus TOTP, OCI Ansible
+runs must be authorized interactively rather than treated as unattended jobs.
+The same optional console password+TOTP policy can be applied to `vm-hub` through the
+`host-maintenance` role and its private `host_maintenance_*` variables.
+
+### Garage object storage
+
+The inventory assigns Garage storage to both Oracle edges and a gateway to
+`vm-hub`. It uses replication factor **1**, so objects on a lost node have no
+replica; use independent backups. Each edge has a 60 GB layout capacity. This
+is a placement value, **not a disk quota**: monitor free space, including
+metadata and snapshots, on both root filesystems.
+
+Before deploying, allow bidirectional TCP 3901 among the three peers in NetBird.
+Ensure the intended clients can reach `vm-hub` over TCP 443, configure NetBird
+DNS to resolve `garage.example.com` to the gateway's NetBird address, and trust Caddy's
+internal CA. Ansible does not manage AdGuard DNS rewrites; existing rewrites
+must be removed separately if no longer needed. The S3 endpoint is
+`https://garage.example.com` with region `garage` and path-style URLs.
+RPC listens only on each NetBird address, while S3 listens on localhost.
+
+Create one persistent, private RPC secret before the first run; do not generate
+a replacement when rerunning or restoring a node. For example:
+
+```bash
+mkdir -p "$HOME/.config/garage"
+(umask 077; set -o noclobber; printf 'garage_rpc_secret: "%s"\n' "$(openssl rand -hex 32)" > "$HOME/.config/garage/cluster.yml")
+ansible-playbook -i ansible/inventory/nodes.yml ansible/garage.yml \
+  -e @"$HOME/.config/garage/cluster.yml" -K
+```
+
+Alternatively use an Ansible Vault file based on
+`ansible/secrets/garage.example.yml`. Back up the secret and each node's
+`/var/lib/garage`, including metadata and node identity. `site.yml` also runs
+Garage and therefore requires this same secret. Run the Garage playbook for
+all three nodes together; `--limit` and `--check` are not supported. It
+discovers node IDs and installs persistent bootstrap peers, then initializes
+the layout once. Existing or staged layouts that differ from inventory are
+never automatically modified; review and apply changes using Garage's layout
+tools.
+
+Arch installs the repository package; Oracle uses the pinned official Podman
+image. Both must match `garage_version`; coordinate upgrades across the
+cluster. The playbook does not create buckets or S3 credentials. Administer
+the gateway with `sudo garage -c /etc/garage/garage.toml`, for example
+`sudo garage -c /etc/garage/garage.toml status`.
+
+### Garage rclone mounts and GUI
+
+After Garage is running, the `rclone-garage` playbook creates two dedicated
+Garage buckets and scoped keys. It mounts encrypted `garage:` at `/mnt/garage`
+and `garage-backup:` read-only at `/mnt/garage-backup`. The latter exposes raw
+S3 objects; Restic encrypts its own data, but the bucket itself is not
+encrypted. The backup key remains writable for Restic's direct S3 access.
+Both mounts disable the VFS disk cache; applications requiring seekable writes
+may need a different storage arrangement.
+
+The shared GUI is at `https://rclone.example.com` (configure its NetBird
+DNS record and trust Caddy's internal CA). It requires the user `rclone` and
+the configured password. The GUI runs unprivileged with a Landlock filesystem
+sandbox and accesses `/mnt/onedrive`, `/mnt/media`, `/mnt/garage`, and
+`/mnt/garage-backup` via local aliases. It also exposes `onedrive-backup` for
+`/mnt/onedrive/Restic`. The mounts use kernel-enforced group permissions
+(`0770` directories, `0660` files). The GUI can access all four mounts;
+Jellyfin and Papra get access only to `/mnt/media` among these mounts, and
+ordinary shell users use the GUI rather than direct filesystem access.
+Both backup locations are read-only in the GUI, including
+when reached through the writable `onedrive` alias. Other mount locations remain
+writable, and Restic can still write outside the GUI. Files written
+directly to OneDrive bypass the media crypt layer. Outside those
+mounts, only the GUI config and files needed to run rclone are allowed; other
+directories cannot be listed. It is a separate rclone process, not the existing
+mount's control API. Applying changed mount permissions restarts the existing
+mounts and briefly interrupts services such as Immich that depend on media.
+
+Create a GUI password once, then apply the playbook:
+
+```bash
+mkdir -p "$HOME/.config/garage"
+(umask 077; set -o noclobber; printf 'rclone_garage_gui_password: "%s"\n' "$(openssl rand -hex 32)" > "$HOME/.config/garage/rclone-gui.yml")
+ansible-playbook -i ansible/inventory/nodes.yml ansible/rclone-garage.yml \
+  -e @"$HOME/.config/garage/rclone-gui.yml" -K
+```
+
+Alternatively use Ansible Vault based on `ansible/secrets/rclone-garage.example.yml`.
+Keep an independent backup of `/var/lib/rclone/garage` and the GUI password.
+The directory contains the S3 keys and the crypt keys needed to recover the
+encrypted data. Do not delete it to retry a failed deployment or regenerate
+crypt keys; restore it or investigate any provisioning conflict. The full
+`site.yml` also requires the GUI password.
+
+### Restic backups to Garage and OneDrive
+
+After provisioning Garage and its rclone buckets, generate all application
+manifests, database preparation configuration, systemd overrides and timers:
+
+```bash
+ansible-playbook -i ansible/inventory/nodes.yml ansible/backups.yml --tags backup -K
+```
+
+This configures backups; it does not explicitly start a backup. Persistent
+timers may catch up on a missed run. `site.yml` includes this playbook, and
+`restic-garage.yml` remains a compatibility entry point. The existing OneDrive
+repository credentials in `/etc/restic/root.env`, Garage bucket, S3 keys and
+Garage repository password are preserved. Missing OneDrive credentials must
+be restored, not replaced with the role's legacy placeholder defaults.
+
+`restic_backup_apps` in the Restic role defines each application's sources,
+required paths and database preparation. The private
+`private_deployment.restic_backup_jobs` mapping selects applications and
+retention for each destination. Repository initialization still
+refuses missing passwords for existing repositories and nonempty prefixes
+without a repository config. Old snapshots are not explicitly deleted by the
+migration; normal retention continues to apply.
+
+The generated files are:
+
+```text
+/etc/restic/apps/<app>.files       Source manifest (including disabled references)
+/etc/restic/apps/<app>.exclude     App-specific caches/content exclusions
+/etc/restic/jobs/garage.exclude    Optional Garage-only content exclusions
+/etc/restic/jobs/onedrive.exclude  Optional OneDrive-only content exclusions
+/etc/restic/app-jobs.json          Selected apps and database preparation settings
+```
+
+Ansible manages the app manifests; edit their definitions in Ansible and rerun
+the playbook. Destination exclusion files are seeded once and preserve manual
+additions. Routing never depends on exclusions: each job receives only the
+manifests selected in inventory. The old `root.files`, `root.exclude` and
+`garage.exclude` are retained for reference but are **not used** by application
+backup jobs. Review any custom entries in those files and migrate wanted paths
+into an application definition; old app-role registrations in `root.files`
+no longer affect these jobs. Neither repository nor a broad OneDrive/media
+directory is included as a source.
+
+Before each backup, privileged `ExecStartPre` prepares SQLite online snapshots
+for Papra, Vaultwarden, Trilium and NetBird; NetBird's SQLite databases are
+discovered recursively. Immich gets a custom-format `pg_dump` from its existing
+`immich_postgres` container. Live database files, SQLite journals and PostgreSQL's
+container data directory are excluded. The Restic process still runs as the
+unprivileged `restic` account with read capabilities.
+
+Preparation checks required paths, verifies that the media document mount
+exists and Papra's document directory is nonempty, and stops the job on missing
+critical data or failed dumps. Missing optional system files are logged and
+skipped. Preparation does not start disabled applications or containers; the
+Immich database container must be running. Apps generally remain available,
+but these are per-database snapshots, not one transaction across all databases
+and document files.
+
+On `vm-hub`, inventory selects `/mnt/media/Documents` and `rclone-media.service`
+for Papra and both backup jobs. Papra-level encryption is disabled after the
+completed migration; the media mount still encrypts files remotely. Existing
+Papra encryption keys and old source files are not removed, and backup
+repository locations are unchanged.
+
+Database copies are stored under `/var/lib/backup-staging/<service>/<app>/`.
+SQLite copies mirror the original absolute path inside the app directory;
+Immich uses `immich/database.dump`. Each service has separate staging so the
+two destinations cannot overwrite one another's dumps during a backup.
+Only current prepared copies are selected; allow local disk space for the
+copies and a temporary copy during replacement. Concrete per-app source lists
+and the combined content exclusions are created under `/run/restic-app-<service>/`.
+Systemd invokes Restic with repeated `--files-from-verbatim` arguments; there
+is no hierarchical include syntax or manual systemd list to maintain.
+
+To run and inspect a configured job on vm-hub:
+
+```bash
+sudo systemctl start restic-garage.service
+sudo journalctl -u restic-garage.service -n 80 --no-pager
+# Daily OneDrive job: restic@root.service
+```
+
+To restore, stop the target app before replacing its database. Copy a restored
+SQLite snapshot back to its original path, remove stale WAL/SHM files while
+the app is stopped, and restore the app's ownership/permissions. Restore
+Papra's documents and encryption configuration alongside its database.
+Restore Immich's dump with `pg_restore` into a clean database using the matching
+Immich PostgreSQL image/extensions and the saved `.env` credentials.
+Garage's manifest contains the gateway identity/configuration, not all storage
+nodes' metadata or bucket contents. Recover application data from these
+Restic repositories; a full Garage cluster restore requires separate
+storage-node recovery procedures.
+
+Papra documents are already encrypted by Papra and are encrypted again by
+Restic. Keeping a second versioned copy in the same OneDrive account protects
+against application mistakes, not account loss; the Garage copy provides
+the independent destination. Inspect initial snapshots and test restores
+before relying on the setup.
+
+Keep independent, offline copies of `/etc/restic/garage-password`,
+`/etc/restic/root.env`, and `/var/lib/rclone/garage/state.json` (plus the Garage
+RPC secret). Restore the Garage password before reapplying the playbook; losing
+it makes that encrypted repository unreadable. The role also registers
+`/etc/restic` and `/etc/garage` in the encrypted backups, but those copies
+cannot substitute for independently stored recovery credentials.
+
+Garage's RF1 repository is not a substitute for the independent OneDrive backup.
 
 `networking-hardening` sets both `no_proxy` and `NO_PROXY` in `/etc/environment`
 and the shared systemd `proxy.env` to
@@ -761,7 +1106,7 @@ run; upgrade them explicitly through yay.
 
 Bifrost uses `docker.io/maximhq/bifrost:v2.3.1`, configurable with
 `bifrost_image`. Its Quadlet uses host networking to reach the existing
-loopback-only tinyproxy, explicitly binds the app to `127.0.0.1`, and runs as
+DNS-named tinyproxy, explicitly binds the app to `127.0.0.1`, and runs as
 the image's non-root UID 1000 with capabilities dropped. Its data mount uses
 Podman's `:U` ownership adjustment. No container bridge/firewall exceptions
 are needed. This avoids the AUR package's mutable README checksum failure.
@@ -817,7 +1162,8 @@ sudo grep '^WEBUI_ADMIN_PASSWORD=' /etc/open-webui/secret.env
 ```
 
 Change the password after login. Rerunning the role does not replace the
-credentials or reset the account's password. Restore the database **and**
+credentials or reset the account's password. Open WebUI is excluded from
+Restic backups; if backing it up separately, restore the database **and**
 `/etc/open-webui/secret.env` together to retain the session-signing key.
 
 Bifrost's management UI is deliberately not public. Reach it over SSH:
@@ -850,7 +1196,7 @@ paid inference requests are supplied by these roles. Add any additional
 provider hosts to `bifrost_proxy_domains` in your external private vars file.
 For Azure Foundry, explicitly allow your own resource's inference hostname.
 For each provider, explicitly set its proxy configuration in the Bifrost
-dashboard to **HTTP**, URL `http://127.0.0.1:8888`, or choose its environment
+dashboard to **HTTP**, URL `http://proxy:8888`, or choose its environment
 proxy mode. Bifrost's provider HTTP clients do not use the container's proxy
 environment when the provider has no proxy configuration. Without this setting,
 the default-deny host firewall causes provider requests, including model
@@ -867,9 +1213,9 @@ connection settings. These connection settings persist in Open WebUI's
 database after first launch; later environment changes do not overwrite
 admin-managed settings.
 
-When `/etc/restic/root.files` exists, both roles register their persistent
-state. Protect these backups, which contain chats, credentials and provider
-keys; stop the services or use database-consistent backups.
+The application backup setup generates Bifrost and Open WebUI manifests for
+reference only; neither is selected in either destination. Bifrost's legacy
+`root.files` registration does not enable it in the application backup jobs.
 
 ## Repository Structure
 

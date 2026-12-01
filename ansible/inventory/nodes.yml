@@ -1,0 +1,89 @@
+---
+all:
+  vars:
+    inventory_roles_managed: true
+    private_deployment: "{{ (lookup('ansible.builtin.file', lookup('ansible.builtin.env', 'AZURE_ARCHLINUX_HOST_VARS') | default('~/.config/azure-archlinux-image/host.yml', true)) | from_yaml).private_deployment }}"
+    garage_domain: "{{ private_deployment.garage_domain }}"
+  children:
+    main_app_servers:
+      hosts:
+        vm-hub:
+          ansible_host: "{{ private_deployment.hub_ip }}"
+          ansible_user: "{{ private_deployment.ssh_user }}"
+          garage_node_zone: hub
+          immich_host_proxy_url: http://127.0.0.1:8888
+          jellyfin_disable_artwork: false
+          rclone_garage_media_services: [jellyfin.service]
+          papra_documents_dir: /mnt/media/Documents
+          papra_documents_group: rclone-media
+          papra_onedrive_service: rclone-media.service
+          papra_onedrive_mount: /mnt/media
+          papra_document_encryption_enabled: false
+          papra_ocr_languages: [eng, deu, spa]
+          restic_application_backups: true
+          restic_backup_jobs: "{{ private_deployment.restic_backup_jobs }}"
+    oracle_edges:
+      vars:
+        garage_node_zone: oci
+        garage_capacity_bytes: 60000000000
+        adguardhome_ui_credentials_source: /etc/caddy/adguard-ui-credentials.json
+      hosts:
+        oracle-1:
+          ansible_host: "{{ private_deployment.oracle_1_ip }}"
+          ansible_user: "{{ private_deployment.ssh_user }}"
+          oracle_edge_update_on_calendar: "*-*-* 01:00:00"
+          adguardhome_netbird_ip: "{{ ansible_host }}"
+        oracle-2:
+          ansible_host: "{{ private_deployment.oracle_2_ip }}"
+          ansible_user: "{{ private_deployment.ssh_user }}"
+          oracle_edge_update_on_calendar: "*-*-* 02:30:00"
+          adguardhome_netbird_ip: "{{ ansible_host }}"
+    role_host_maintenance:
+      children: {main_app_servers: {}}
+    role_networking_hardening:
+      children: {main_app_servers: {}}
+    role_restic:
+      children: {main_app_servers: {}}
+    role_caddy:
+      children: {main_app_servers: {}}
+    role_vaultwarden:
+      children: {main_app_servers: {}}
+    role_grafana_alloy:
+      children: {main_app_servers: {}}
+    role_trilium_next_server:
+      children: {main_app_servers: {}}
+    role_netbird:
+      children: {main_app_servers: {}}
+    role_netbird_client:
+      children: {main_app_servers: {}}
+    role_bifrost:
+      children: {main_app_servers: {}}
+    role_open_webui:
+      children: {main_app_servers: {}}
+    role_snapper: {}
+    role_jellyfin:
+      children: {main_app_servers: {}}
+    role_pacman_auto_update: {}
+    role_yay_bin: {}
+    role_rclone_onedrive:
+      children: {main_app_servers: {}}
+    role_rclone_garage:
+      children: {main_app_servers: {}}
+    role_immich:
+      children: {main_app_servers: {}}
+    role_papra:
+      children: {main_app_servers: {}}
+    role_adguardhome: {}
+    role_oracle_edge:
+      children: {oracle_edges: {}}
+    role_adguardhome_oracle:
+      children: {oracle_edges: {}}
+    garage_storage:
+      children: {oracle_edges: {}}
+    garage_gateways:
+      children: {main_app_servers: {}}
+    garage_nodes:
+      children:
+        garage_storage: {}
+        garage_gateways: {}
+    tinyproxy_servers: {}

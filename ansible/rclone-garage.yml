@@ -1,0 +1,7 @@
+---
+- name: Manage Garage rclone mounts and GUI
+  hosts: role_rclone_garage
+  become: true
+  roles:
+    - role: rclone-garage
+      tags: [rclone-garage]

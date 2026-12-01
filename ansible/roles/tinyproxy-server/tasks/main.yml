@@ -1,0 +1,89 @@
+---
+- name: Validate Tinyproxy overlay listener
+  ansible.builtin.assert:
+    that:
+      - tinyproxy_server_interface in ansible_facts['interfaces']
+      - tinyproxy_server_listen_address | length > 0
+      - tinyproxy_server_listen_address not in ['0.0.0.0', '::']
+      - tinyproxy_server_port | int > 1024
+      - tinyproxy_server_port | int < 65536
+      - tinyproxy_server_allowed_clients | length > 0
+    fail_msg: "Set tinyproxy_server_interface to an existing NetBird interface and use its explicit overlay address."
+
+- name: Create Tinyproxy service group
+  ansible.builtin.group:
+    name: tinyproxy
+    system: true
+
+- name: Create Tinyproxy service account
+  ansible.builtin.user:
+    name: tinyproxy
+    group: tinyproxy
+    home: /nonexistent
+    create_home: false
+    shell: /sbin/nologin
+    system: true
+
+- name: Install packaged Tinyproxy on Arch Linux
+  community.general.pacman:
+    name: tinyproxy
+    state: present
+  when: ansible_facts['os_family'] == 'Archlinux'
+
+- name: Install packaged Tinyproxy from Oracle Linux EPEL
+  ansible.builtin.dnf:
+    name: tinyproxy
+    state: present
+    enablerepo: "{{ tinyproxy_server_redhat_repo }}"
+    disablerepo: "{{ tinyproxy_server_disabled_redhat_repos }}"
+  when: ansible_facts['os_family'] == 'RedHat'
+
+- name: Ensure Tinyproxy configuration directory exists
+  ansible.builtin.file:
+    path: /etc/tinyproxy
+    state: directory
+    owner: root
+    group: tinyproxy
+    mode: '0750'
+
+- name: Configure Tinyproxy
+  ansible.builtin.template:
+    src: tinyproxy.conf.j2
+    dest: /etc/tinyproxy/tinyproxy.conf
+    owner: root
+    group: tinyproxy
+    mode: '0640'
+  notify: Restart Tinyproxy server
+
+- name: Configure Tinyproxy allowlist
+  ansible.builtin.copy:
+    dest: /etc/tinyproxy/filter
+    owner: root
+    group: tinyproxy
+    mode: '0640'
+    content: |-
+      {% for domain in tinyproxy_server_allowed_domains %}
+      {{ domain }}
+      {% endfor %}
+  notify: Restart Tinyproxy server
+
+- name: Install Tinyproxy systemd service
+  ansible.builtin.template:
+    src: tinyproxy.service.j2
+    dest: /etc/systemd/system/tinyproxy.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload systemd for Tinyproxy server
+    - Restart Tinyproxy server
+
+- name: Apply Tinyproxy service changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start Tinyproxy
+  ansible.builtin.systemd:
+    name: tinyproxy.service
+    enabled: true
+    state: started
+  when: not ansible_check_mode

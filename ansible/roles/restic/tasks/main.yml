@@ -5,10 +5,10 @@
     state: present
     update_cache: false
   environment:
-    http_proxy: "http://127.0.0.1:8888"
-    https_proxy: "http://127.0.0.1:8888"
-    HTTP_PROXY: "http://127.0.0.1:8888"
-    HTTPS_PROXY: "http://127.0.0.1:8888"
+    http_proxy: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    https_proxy: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    HTTP_PROXY: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    HTTPS_PROXY: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
 
 - name: Ensure restic group exists
   ansible.builtin.group:
@@ -44,6 +44,12 @@
     path: "{{ restic_config_dir }}/{{ restic_instance_name }}.files"
   register: restic_instance_files_stat
 
+- name: Require existing OneDrive repository credentials for application backups
+  ansible.builtin.assert:
+    that: restic_instance_env_stat.stat.exists
+    fail_msg: Restore the existing OneDrive repository environment file before configuring application backups.
+  when: restic_application_backups | bool
+
 - name: Seed restic instance env file
   ansible.builtin.copy:
     content: |
@@ -76,13 +82,47 @@
     group: "{{ restic_group }}"
     mode: '0640'
 
+- name: Remove Jellyfin paths from the Restic source list
+  ansible.builtin.lineinfile:
+    path: "{{ restic_config_dir }}/{{ restic_instance_name }}.files"
+    regexp: '^\s*(/etc/jellyfin|/var/lib/jellyfin|/var/backups/jellyfin-settings)(/.*)?\s*$'
+    state: absent
+  when: not restic_application_backups | bool
+
+- name: Exclude Jellyfin data under broader Restic sources
+  ansible.builtin.lineinfile:
+    path: "{{ restic_config_dir }}/{{ restic_instance_name }}.exclude"
+    line: "{{ item }}"
+    state: present
+  loop:
+    - /etc/jellyfin
+    - /var/lib/jellyfin
+    - /var/backups/jellyfin-settings
+  when: not restic_application_backups | bool
+
+- name: Remove Open WebUI paths from the Restic source list
+  ansible.builtin.lineinfile:
+    path: "{{ restic_config_dir }}/{{ restic_instance_name }}.files"
+    regexp: '^\s*{{ item | regex_escape }}(/.*)?\s*$'
+    state: absent
+  loop: "{{ ['/var/lib/open-webui', open_webui_data_dir | default('/var/lib/open-webui') | regex_replace('/+$', ''), '/etc/open-webui'] | unique | list }}"
+  when: not restic_application_backups | bool
+
+- name: Exclude Open WebUI data under broader Restic sources
+  ansible.builtin.lineinfile:
+    path: "{{ restic_config_dir }}/{{ restic_instance_name }}.exclude"
+    line: "{{ item }}"
+    state: present
+  loop: "{{ ['/var/lib/open-webui', open_webui_data_dir | default('/var/lib/open-webui') | regex_replace('/+$', ''), '/etc/open-webui'] | unique | list }}"
+  when: not restic_application_backups | bool
+
 - name: Fix ownership on restored restic config tree
   ansible.builtin.file:
     path: "{{ restic_config_dir }}"
     state: directory
     owner: "{{ restic_user }}"
     group: "{{ restic_group }}"
-    recurse: true
+    recurse: "{{ not (restic_application_backups | bool) }}"
 
 - name: Install restic systemd unit templates
   ansible.builtin.template:
@@ -109,9 +149,21 @@
   notify:
     - Reload systemd daemon
 
+- name: Configure application manifests and database preparation
+  tags: [backup-routing]
+  ansible.builtin.include_tasks: apps.yml
+  when: restic_application_backups | bool
+
+- name: Apply Restic service configuration
+  ansible.builtin.meta: flush_handlers
+
 - name: Enable and start configured restic timers
   ansible.builtin.systemd:
     name: "{{ item }}"
     enabled: true
     state: started
   loop: "{{ restic_enabled_timers }}"
+
+- name: Configure the Garage backup
+  ansible.builtin.include_tasks: garage.yml
+  when: restic_garage_enabled | bool

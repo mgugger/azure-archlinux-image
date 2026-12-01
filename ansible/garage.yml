@@ -1,0 +1,43 @@
+---
+- name: Prepare Garage nodes
+  hosts: garage_nodes
+  become: true
+  any_errors_fatal: true
+  pre_tasks:
+    - name: Require all Garage nodes for safe cluster configuration
+      ansible.builtin.assert:
+        that:
+          - groups['garage_nodes'] | difference(ansible_play_hosts_all) | length == 0
+          - groups['garage_gateways'] | length == 1
+          - not ansible_check_mode
+        fail_msg: Run this playbook for all Garage nodes, without --limit or --check.
+      tags: [garage]
+  roles:
+    - role: garage
+      tags: [garage]
+
+- name: Connect Garage nodes
+  hosts: garage_nodes
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Configure persistent Garage bootstrap peers
+      ansible.builtin.include_role:
+        name: garage
+        tasks_from: bootstrap.yml
+        apply:
+          tags: [garage]
+      tags: [garage]
+
+- name: Initialize Garage layout and publish the gateway
+  hosts: garage_gateways
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Configure Garage layout and internal endpoint
+      ansible.builtin.include_role:
+        name: garage
+        tasks_from: layout.yml
+        apply:
+          tags: [garage]
+      tags: [garage]

@@ -1,0 +1,23 @@
+---
+- name: Restart journald
+  ansible.builtin.systemd:
+    name: systemd-journald.service
+    state: restarted
+
+- name: Reload audit rules
+  ansible.builtin.command:
+    argv: [/usr/bin/augenrules, --load]
+
+- name: Reload systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Reload Caddy
+  ansible.builtin.systemd:
+    name: caddy.service
+    state: reloaded
+
+- name: Reload nftables
+  ansible.builtin.command:
+    argv: [/usr/bin/nft, --file, /etc/nftables.conf]
+  changed_when: true

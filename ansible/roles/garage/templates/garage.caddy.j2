@@ -1,0 +1,9 @@
+http://{{ garage_domain }} {
+    bind {{ garage_caddy_bind_address }}
+    redir https://{{ garage_domain }}{uri} permanent
+}
+https://{{ garage_domain }} {
+    bind {{ garage_caddy_bind_address }}
+    tls internal
+    reverse_proxy 127.0.0.1:{{ garage_s3_port }}
+}

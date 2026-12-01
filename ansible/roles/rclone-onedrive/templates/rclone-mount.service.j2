@@ -1,16 +1,22 @@
+{% set rclone_proxy_host = rclone_onedrive_proxy_url | regex_replace('^https?://', '') | regex_replace('/.*$', '') | regex_replace('^\\[([^\\]]+)\\](?::[0-9]+)?$', '\\1') | regex_replace(':[0-9]+$', '') %}
 [Unit]
 Description=Rclone {{ item.remote }} mount
-Wants=network-online.target
-After=network-online.target tinyproxy.service
+Wants=network-online.target {{ rclone_onedrive_netbird_service }}
+After=network-online.target tinyproxy.service {{ rclone_onedrive_netbird_service }}
 RequiresMountsFor={{ rclone_onedrive_cache_dir }}
 
 [Service]
 Type=notify
 NotifyAccess=main
 TimeoutStartSec=120
+ExecStartPre=/usr/bin/sh -c 'uptime_s=$(cut -d. -f1 /proc/uptime); if [ "${uptime_s:-999}" -lt 180 ]; then sleep {{ item.boot_delay_sec | default(rclone_onedrive_boot_delay_sec) }}; fi'
+{% if rclone_proxy_host | length > 0 %}
+ExecStartPre=/usr/bin/sh -c 'for _ in $(seq 1 {{ rclone_onedrive_proxy_dns_wait_sec }}); do getent ahosts {{ rclone_proxy_host | quote }} >/dev/null 2>&1 && exit 0; sleep 1; done; echo "Proxy host {{ rclone_proxy_host }} did not resolve within {{ rclone_onedrive_proxy_dns_wait_sec }}s" >&2; exit 1'
+{% endif %}
 ExecStart=/usr/bin/rclone mount {{ item.remote }} {{ item.path }} \
   --config={{ rclone_onedrive_config_path }} \
   --allow-other \
+  --allow-non-empty \
 {% for option in item.options %}
   {{ option }} \
 {% endfor %}
@@ -20,9 +26,17 @@ Restart=on-failure
 RestartSec=5
 Environment="HTTP_PROXY={{ rclone_onedrive_proxy_url }}"
 Environment="HTTPS_PROXY={{ rclone_onedrive_proxy_url }}"
-ProtectHome=false
-PrivateTmp=false
+Environment=GOMEMLIMIT={{ item.go_memory_limit | default(rclone_onedrive_go_memory_limit) }}
+Environment=GOGC=50
 NoNewPrivileges=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CPUQuota={{ rclone_onedrive_cpu_quota }}
+MemoryHigh={{ item.memory_high | default(rclone_onedrive_memory_high) }}
+MemoryMax={{ item.memory_max | default(rclone_onedrive_memory_max) }}
+TasksMax=256
+OOMPolicy=stop
 
 [Install]
 WantedBy=multi-user.target

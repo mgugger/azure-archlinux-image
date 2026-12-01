@@ -1,0 +1,15 @@
+# Managed by host-maintenance. These routes proxy OCI AdGuard UIs only.
+{% for remote in host_maintenance_caddy_adguard_remote_uis +%}
+http://{{ remote.hostname }} {
+    bind {{ host_maintenance_caddy_internal_bind_addresses | join(' ') }}
+    redir https://{{ remote.hostname }}{uri} permanent
+}
+https://{{ remote.hostname }} {
+    bind {{ host_maintenance_caddy_internal_bind_addresses | join(' ') }}
+    tls internal
+    basic_auth {
+        {{ host_maintenance_caddy_adguard_ui.username }} {{ host_maintenance_caddy_adguard_ui.hash }}
+    }
+    reverse_proxy {{ remote.upstream }}
+}
+{% endfor %}

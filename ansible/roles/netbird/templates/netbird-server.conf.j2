@@ -1,3 +1,7 @@
+[Unit]
+After=network-online.target
+Wants=network-online.target
+
 [Service]
 User={{ netbird_user }}
 Group={{ netbird_group }}
@@ -8,3 +12,10 @@ ExecStart=/usr/bin/netbird-server --config {{ netbird_config_dir }}/config.yaml
 Environment="HTTP_PROXY={{ netbird_proxy_url }}"
 Environment="HTTPS_PROXY={{ netbird_proxy_url }}"
 Environment="NO_PROXY=localhost,127.0.0.1,::1"
+Environment=GOMEMLIMIT={{ netbird_server_go_memory_limit }}
+Environment=GOGC=50
+CPUQuota={{ netbird_server_cpu_quota }}
+MemoryHigh={{ netbird_server_memory_high }}
+MemoryMax={{ netbird_server_memory_max }}
+TasksMax=256
+OOMPolicy=stop

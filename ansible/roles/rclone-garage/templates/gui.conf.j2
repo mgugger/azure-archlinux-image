@@ -1,0 +1,18 @@
+[onedrive]
+type = alias
+remote = /mnt/onedrive
+
+[onedrive-backup]
+type = alias
+remote = {{ rclone_garage_onedrive_backup_path }}
+
+[media]
+type = alias
+remote = /mnt/media
+
+{% for mount in rclone_garage_mounts %}
+[{{ mount.name }}]
+type = alias
+remote = {{ mount.path }}
+
+{% endfor %}

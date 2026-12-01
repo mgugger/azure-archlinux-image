@@ -1,0 +1,17 @@
+---
+garage_version: 2.5.0
+garage_image: "docker.io/dxflrs/garage:v{{ garage_version }}"
+garage_rpc_secret: ""
+garage_rpc_port: 3901
+garage_s3_port: 3900
+garage_s3_region: garage
+garage_domain: garage.example.com
+garage_node_address: "{{ ansible_host | default(inventory_hostname) }}"
+garage_config_dir: /etc/garage
+garage_config_file: /etc/garage/garage.toml
+garage_secret_file: /etc/garage/rpc-secret
+garage_data_dir: /var/lib/garage
+garage_memory_high: 256M
+garage_memory_max: 384M
+garage_block_ram_buffer_max: 32MiB
+garage_caddy_bind_address: "{{ garage_node_address }}"

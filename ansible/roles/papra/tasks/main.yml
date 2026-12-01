@@ -1,15 +1,48 @@
 ---
+- name: Validate Papra activation settings
+  ansible.builtin.assert:
+    that:
+      - papra_port | int > 1024
+      - papra_port | int < 65536
+      - papra_backend_port | int > 1024
+      - papra_backend_port | int < 65536
+      - papra_port | int != papra_backend_port | int
+      - papra_idle_timeout is match('^[1-9][0-9]*(s|min|h)$')
+
 - name: Check for existing Papra environment
   ansible.builtin.stat:
     path: "{{ papra_environment_file }}"
   register: papra_env_stat
 
+- name: Check for existing Papra Quadlet
+  ansible.builtin.stat:
+    path: /etc/containers/systemd/papra.container
+  register: papra_quadlet_stat
+
+- name: Read existing Papra Quadlet for secret migration
+  ansible.builtin.slurp:
+    path: /etc/containers/systemd/papra.container
+  register: papra_existing_quadlet
+  when:
+    - not papra_env_stat.stat.exists
+    - papra_quadlet_stat.stat.exists
+  no_log: true
+
+- name: Recover Papra secrets from existing Quadlet
+  ansible.builtin.set_fact:
+    papra_auth_secret: "{{ (papra_auth_secret | length > 0) | ternary(papra_auth_secret, papra_existing_quadlet.content | b64decode | regex_findall('(?m)^Environment=\"?AUTH_SECRET=(.*?)\"?$') | first | default('', true)) }}"
+    papra_document_encryption_keys: "{{ (papra_document_encryption_keys | length > 0) | ternary(papra_document_encryption_keys, papra_existing_quadlet.content | b64decode | regex_findall('(?m)^Environment=\"?DOCUMENT_STORAGE_DOCUMENT_KEY_ENCRYPTION_KEYS=(.*?)\"?$') | first | default('', true)) }}"
+  when:
+    - not papra_env_stat.stat.exists
+    - papra_quadlet_stat.stat.exists
+  no_log: true
+
 - name: Require restored or supplied Papra secrets
   ansible.builtin.assert:
     that:
-      - papra_env_stat.stat.exists or (papra_auth_secret | length > 0 and papra_document_encryption_keys | length > 0)
-      - (papra_auth_secret | length > 0) == (papra_document_encryption_keys | length > 0)
-    fail_msg: "Restore papra.env or supply both papra_auth_secret and papra_document_encryption_keys. Retain the original encryption keys for existing documents."
+      - papra_env_stat.stat.exists or papra_auth_secret | length > 0
+      - not (papra_document_encryption_enabled | bool) or papra_env_stat.stat.exists or papra_document_encryption_keys | length > 0
+    fail_msg: "Restore papra.env or supply papra_auth_secret. Papra document encryption also requires papra_document_encryption_keys when enabled."
 
 - name: Require single-line Papra secrets
   ansible.builtin.assert:
@@ -20,14 +53,64 @@
       - "'\r' not in papra_document_encryption_keys"
     fail_msg: "Papra secrets must not contain line breaks."
 
-- name: Install Podman
+- name: Install Podman and activation health-check dependency
   community.general.pacman:
-    name: podman
+    name:
+      - podman
+      - curl
     state: present
     update_cache: false
   environment:
     http_proxy: "{{ papra_proxy_url }}"
     https_proxy: "{{ papra_proxy_url }}"
+
+- name: Ensure modules-load.d directory exists for Podman networking
+  ansible.builtin.file:
+    path: /etc/modules-load.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Preload Podman bridge kernel modules at boot
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/podman.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      bridge
+      br_netfilter
+      veth
+      tun
+
+- name: Check whether kernel bridge module is loaded
+  ansible.builtin.stat:
+    path: /sys/module/bridge
+  register: papra_bridge_module_stat
+
+- name: Check whether running kernel modules exist on disk
+  ansible.builtin.stat:
+    path: "/usr/lib/modules/{{ ansible_facts['kernel'] }}"
+  register: papra_running_kernel_modules_stat
+  when: not papra_bridge_module_stat.stat.exists
+
+- name: Load Podman bridge kernel modules before Netavark runs
+  ansible.builtin.command:
+    argv:
+      - /usr/lib/systemd/systemd-modules-load
+      - /etc/modules-load.d/podman.conf
+  when:
+    - not papra_bridge_module_stat.stat.exists
+    - papra_running_kernel_modules_stat.stat.exists | default(false)
+  changed_when: true
+
+- name: Require reboot when running kernel modules were removed before bridge loaded
+  ansible.builtin.fail:
+    msg: "Kernel module 'bridge' is not loaded and /usr/lib/modules/{{ ansible_facts['kernel'] }} was removed by a kernel upgrade. Reboot into the updated kernel so Podman/Netavark can create container bridges."
+  when:
+    - not papra_bridge_module_stat.stat.exists
+    - not (papra_running_kernel_modules_stat.stat.exists | default(false))
 
 - name: Install Papra OCR language data
   community.general.pacman:
@@ -57,7 +140,7 @@
   when: papra_auth_secret | length > 0
   no_log: true
   diff: false
-  notify: Restart Papra
+  notify: Reconfigure Papra activation
 
 - name: Protect restored Papra environment
   ansible.builtin.file:
@@ -80,24 +163,86 @@
     group: root
     mode: '0755'
 
+- name: Ensure the configured documents group exists
+  tags: [papra-mount-access]
+  ansible.builtin.group:
+    name: "{{ papra_documents_group }}"
+    system: true
+  when: papra_documents_group | length > 0
+
+- name: Read the documents group ID for the container
+  tags: [papra-mount-access]
+  ansible.builtin.getent:
+    database: group
+    key: "{{ papra_documents_group }}"
+  when: papra_documents_group | length > 0
+
 - name: Install Papra Quadlet
+  tags: [papra-mount-access]
   ansible.builtin.template:
     src: papra.container.j2
     dest: /etc/containers/systemd/papra.container
     owner: root
     group: root
     mode: '0644'
-  notify:
-    - Reload systemd for Papra
-    - Restart Papra
+  notify: Reconfigure Papra activation
 
-- name: Apply Papra Quadlet changes before starting
+- name: Remove direct Papra boot activation drop-in and symlink
+  tags: [papra-mount-access]
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/etc/systemd/system/{{ papra_onedrive_service }}.d/50-papra.conf"
+    - /etc/systemd/system/multi-user.target.wants/papra.service
+  notify: Reconfigure Papra activation
+
+- name: Configure Papra activation socket
+  tags: [papra-mount-access]
+  ansible.builtin.template:
+    src: papra-proxy.socket.j2
+    dest: "/etc/systemd/system/{{ papra_proxy_name }}.socket"
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reconfigure Papra activation
+
+- name: Configure Papra activation proxy
+  tags: [papra-mount-access]
+  ansible.builtin.template:
+    src: papra-proxy.service.j2
+    dest: "/etc/systemd/system/{{ papra_proxy_name }}.service"
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reconfigure Papra activation
+
+- name: Check whether Caddyfile exists for Papra pooling override
+  ansible.builtin.stat:
+    path: "{{ papra_caddyfile }}"
+  register: papra_caddyfile_stat
+
+- name: Disable Caddy upstream pooling for Papra
+  ansible.builtin.replace:
+    path: "{{ papra_caddyfile }}"
+    regexp: '(?m)^([ \t]*)reverse_proxy 127\.0\.0\.1:{{ papra_port }}[ \t]*\{(?:\n[ \t]*transport http \{\n[ \t]*keepalive off\n[ \t]*\})?'
+    replace: '\g<1>reverse_proxy 127.0.0.1:{{ papra_port }} {\n\g<1>    transport http {\n\g<1>        keepalive off\n\g<1>    }'
+    validate: /usr/bin/caddy validate --adapter caddyfile --config %s
+    backup: true
+  when: papra_caddyfile_stat.stat.exists
+  notify: Reload Caddy for Papra
+
+- name: Apply Papra activation changes
+  tags: [papra-mount-access]
   ansible.builtin.meta: flush_handlers
 
-- name: Start Papra generated service
+- name: Enable and start the Papra activation socket only
+  tags: [papra-mount-access]
   ansible.builtin.systemd:
-    name: papra.service
+    name: "{{ papra_proxy_name }}.socket"
+    enabled: true
     state: started
+  when: not ansible_check_mode
 
 - name: Check for restic backup registration
   ansible.builtin.stat:
@@ -112,4 +257,6 @@
     - "{{ papra_database_dir }}"
     - "{{ papra_environment_file }}"
     - /etc/containers/systemd/papra.container
+    - "/etc/systemd/system/{{ papra_proxy_name }}.socket"
+    - "/etc/systemd/system/{{ papra_proxy_name }}.service"
   when: papra_restic_stat.stat.exists

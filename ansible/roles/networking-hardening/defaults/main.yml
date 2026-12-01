@@ -1,7 +1,8 @@
 ---
 wan_interface: eth0
-wireguard_interface: wg0
 tinyproxy_port: 8888
+networking_hardening_proxy_url: http://proxy:8888
+networking_hardening_proxy_hostname: proxy
 tinyproxy_listen_address: 0.0.0.0
 tinyproxy_netbird_interfaces: [wt0]
 tinyproxy_netbird_allowed_clients: [100.64.0.0/10]

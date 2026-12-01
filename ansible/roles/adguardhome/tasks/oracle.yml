@@ -1,0 +1,195 @@
+---
+- name: Validate Oracle Linux AdGuard Home settings
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] == 'RedHat'
+      - adguardhome_netbird_ip is match('^100[.](6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])[.][0-9]{1,3}[.][0-9]{1,3}$')
+      - adguardhome_interface == 'wt0'
+      - adguardhome_dns_port | int > 1024
+      - adguardhome_dns_port | int < 65536
+      - adguardhome_http_port | int > 1024
+      - adguardhome_http_port | int < 65536
+      - not adguardhome_publish_ui | bool
+      - not adguardhome_manage_netbird | bool
+    fail_msg: Oracle AdGuard Home must bind only to a NetBird address and keep its UI local.
+
+- name: Install Podman and AdGuard configuration helpers on Oracle Linux
+  ansible.builtin.dnf:
+    name:
+      - podman
+      - python3-pyyaml
+    state: present
+    disablerepo: NetBird
+
+- name: Create AdGuard Home system group
+  ansible.builtin.group:
+    name: "{{ adguardhome_os_group }}"
+    system: true
+
+- name: Create AdGuard Home system account
+  ansible.builtin.user:
+    name: "{{ adguardhome_os_user }}"
+    group: "{{ adguardhome_os_group }}"
+    home: /var/lib/adguardhome
+    create_home: false
+    shell: /sbin/nologin
+    system: true
+
+- name: Read AdGuard Home UID and GID
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ adguardhome_os_user }}"
+  register: adguardhome_account
+
+- name: Set AdGuard Home container identity
+  ansible.builtin.set_fact:
+    adguardhome_uid: "{{ ansible_facts.getent_passwd[adguardhome_os_user][1] }}"
+    adguardhome_gid: "{{ ansible_facts.getent_passwd[adguardhome_os_user][2] }}"
+
+- name: Ensure Oracle AdGuard directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ adguardhome_os_user }}"
+    group: "{{ adguardhome_os_group }}"
+    mode: '0700'
+  loop:
+    - "{{ adguardhome_container_config_dir }}"
+    - "{{ adguardhome_container_work_dir }}"
+
+- name: Install AdGuard configuration helper directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - /etc/adguardhome
+    - /usr/local/lib/adguardhome
+    - /etc/containers/systemd
+
+- name: Install AdGuard configuration helpers on Oracle Linux
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/lib/adguardhome/{{ item }}"
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - merge-config.py
+    - check-dns.py
+
+- name: Load Oracle AdGuard backend credentials
+  block:
+    - name: Read vm-hub AdGuard UI credentials
+      ansible.builtin.slurp:
+        src: "{{ adguardhome_ui_credentials_source }}"
+      delegate_to: "{{ adguardhome_ui_credentials_source_host }}"
+      vars:
+        ansible_user: "{{ adguardhome_ui_credentials_source_user }}"
+      become: true
+      register: adguardhome_oracle_ui_secret
+      run_once: true
+      no_log: true
+
+    - name: Set Oracle AdGuard backend credentials
+      ansible.builtin.set_fact:
+        adguardhome_ui_users:
+          - name: "{{ (adguardhome_oracle_ui_secret.content | b64decode | from_json).username }}"
+            password: "{{ (adguardhome_oracle_ui_secret.content | b64decode | from_json).hash }}"
+      no_log: true
+
+- name: Install managed Oracle AdGuard settings
+  ansible.builtin.template:
+    src: managed.yml.j2
+    dest: /etc/adguardhome/managed.yml
+    owner: root
+    group: root
+    mode: '0600'
+
+- name: Check managed Oracle AdGuard configuration
+  ansible.builtin.command:
+    argv:
+      - /usr/local/lib/adguardhome/merge-config.py
+      - --check
+      - /etc/adguardhome/managed.yml
+      - "{{ adguardhome_container_config_dir }}/AdGuardHome.yaml"
+  register: adguardhome_oracle_config_check
+  changed_when: false
+  failed_when: adguardhome_oracle_config_check.rc not in [0, 2]
+
+- name: Gather Oracle AdGuard service status
+  ansible.builtin.service_facts:
+  when: adguardhome_oracle_config_check.rc == 2
+
+- name: Reconcile managed Oracle AdGuard configuration while stopped
+  when: adguardhome_oracle_config_check.rc == 2
+  block:
+    - name: Stop Oracle AdGuard before editing its configuration
+      ansible.builtin.systemd:
+        name: adguardhome.service
+        state: stopped
+      when: "'adguardhome.service' in ansible_facts.services"
+
+    - name: Merge managed Oracle AdGuard settings
+      ansible.builtin.command:
+        argv:
+          - /usr/local/lib/adguardhome/merge-config.py
+          - /etc/adguardhome/managed.yml
+          - "{{ adguardhome_container_config_dir }}/AdGuardHome.yaml"
+      changed_when: true
+      notify: Restart Oracle AdGuard Home
+  rescue:
+    - name: Restore Oracle AdGuard after a failed configuration merge
+      ansible.builtin.systemd:
+        name: adguardhome.service
+        state: started
+      when: "'adguardhome.service' in ansible_facts.services"
+
+    - name: Report the Oracle AdGuard configuration failure
+      ansible.builtin.fail:
+        msg: Oracle AdGuard configuration reconciliation failed.
+
+- name: Install official AdGuard Home Quadlet
+  ansible.builtin.template:
+    src: adguardhome.container.j2
+    dest: /etc/containers/systemd/adguardhome.container
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload systemd for Oracle AdGuard Home
+    - Restart Oracle AdGuard Home
+
+- name: Apply Oracle AdGuard service changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start Oracle AdGuard Home
+  ansible.builtin.systemd:
+    name: adguardhome.service
+    state: started
+
+- name: Persist generated Oracle AdGuard Quadlet at boot
+  ansible.builtin.file:
+    src: /run/systemd/generator/adguardhome.service
+    dest: /etc/systemd/system/multi-user.target.wants/adguardhome.service
+    state: link
+    force: true
+
+- name: Verify Oracle AdGuard UI is reachable only over its NetBird address
+  ansible.builtin.uri:
+    url: "http://{{ adguardhome_http_bind_host }}:{{ adguardhome_http_port }}/control/status"
+    use_proxy: false
+    status_code: [200, 401]
+  register: adguardhome_oracle_health
+  until: adguardhome_oracle_health.status in [200, 401]
+  retries: 30
+  delay: 3
+
+- name: Verify Oracle AdGuard DNS through NetBird address
+  ansible.builtin.command:
+    argv:
+      - /usr/local/lib/adguardhome/check-dns.py
+      - "{{ adguardhome_dns_port | string }}"
+  changed_when: false

@@ -1,0 +1,10 @@
+[Unit]
+Wants=network-online.target netbird@client.service
+After=network-online.target netbird@client.service
+
+[Service]
+ExecStart=
+ExecStart=/usr/bin/garage -c {{ garage_config_file }} server
+MemoryHigh={{ garage_memory_high }}
+MemoryMax={{ garage_memory_max }}
+TasksMax=256

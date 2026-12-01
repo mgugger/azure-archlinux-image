@@ -11,3 +11,18 @@ https://{{ adguardhome_domain }} {
     }
     reverse_proxy 127.0.0.1:{{ adguardhome_http_port }}
 }
+{% for remote in adguardhome_remote_uis %}
+
+http://{{ remote.hostname }} {
+    bind {{ caddy_internal_bind_addresses | default([adguardhome_netbird_ip]) | join(' ') }}
+    redir https://{{ remote.hostname }}{uri} permanent
+}
+https://{{ remote.hostname }} {
+    bind {{ caddy_internal_bind_addresses | default([adguardhome_netbird_ip]) | join(' ') }}
+    tls internal
+    basic_auth {
+        {{ adguardhome_ui_credentials.username }} {{ adguardhome_ui_credentials.hash }}
+    }
+    reverse_proxy {{ remote.upstream }}
+}
+{% endfor %}

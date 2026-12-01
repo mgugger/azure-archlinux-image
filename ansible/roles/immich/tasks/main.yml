@@ -28,6 +28,54 @@
     http_proxy: "{{ immich_host_proxy_url }}"
     https_proxy: "{{ immich_host_proxy_url }}"
 
+- name: Ensure modules-load.d directory exists for Podman networking
+  ansible.builtin.file:
+    path: /etc/modules-load.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Preload Podman bridge kernel modules at boot
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/podman.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      bridge
+      br_netfilter
+      veth
+      tun
+
+- name: Check whether kernel bridge module is loaded
+  ansible.builtin.stat:
+    path: /sys/module/bridge
+  register: immich_bridge_module_stat
+
+- name: Check whether running kernel modules exist on disk
+  ansible.builtin.stat:
+    path: "/usr/lib/modules/{{ ansible_facts['kernel'] }}"
+  register: immich_running_kernel_modules_stat
+  when: not immich_bridge_module_stat.stat.exists
+
+- name: Load Podman bridge kernel modules before Netavark runs
+  ansible.builtin.command:
+    argv:
+      - /usr/lib/systemd/systemd-modules-load
+      - /etc/modules-load.d/podman.conf
+  when:
+    - not immich_bridge_module_stat.stat.exists
+    - immich_running_kernel_modules_stat.stat.exists | default(false)
+  changed_when: true
+
+- name: Require reboot when running kernel modules were removed before bridge loaded
+  ansible.builtin.fail:
+    msg: "Kernel module 'bridge' is not loaded and /usr/lib/modules/{{ ansible_facts['kernel'] }} was removed by a kernel upgrade. Reboot into the updated kernel so Podman/Netavark can create container bridges."
+  when:
+    - not immich_bridge_module_stat.stat.exists
+    - not (immich_running_kernel_modules_stat.stat.exists | default(false))
+
 - name: Ensure Immich compose directory exists
   ansible.builtin.file:
     path: "{{ immich_compose_dir }}"
@@ -42,7 +90,7 @@
     dest: "{{ immich_compose_dir }}/.env"
     owner: root
     group: root
-    mode: '0600'
+    mode: '0640'
   when: immich_db_password | length > 0
   no_log: true
   diff: false
@@ -53,7 +101,7 @@
     path: "{{ immich_compose_dir }}/.env"
     owner: root
     group: root
-    mode: '0600'
+    mode: '0640'
   when: immich_env_stat.stat.exists
 
 - name: Prepare durable local thumbnails before changing the container mount
@@ -65,7 +113,7 @@
     dest: "{{ immich_compose_dir }}/docker-compose.yml"
     owner: root
     group: root
-    mode: '0640'
+    mode: '0644'
   notify: Restart Immich
 
 - name: Ensure Immich bridge matches the host proxy and firewall
@@ -87,6 +135,25 @@
     - Reload systemd for Immich
     - Restart Immich
 
+- name: Ensure Immich media mount service drop-in directory exists
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ immich_media_service }}.d"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Pull Immich up when its backing rclone mount starts or recovers
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ immich_media_service }}.d/50-immich.conf"
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      [Unit]
+      Wants=immich-compose.service
+  notify: Reload systemd for Immich
+
 - name: Apply Immich service changes before starting
   ansible.builtin.meta: flush_handlers
 
@@ -101,12 +168,11 @@
     path: "{{ immich_restic_files_path }}"
   register: immich_restic_stat
 
-- name: Register Immich configuration, local database and thumbnails for backup
+- name: Register Immich configuration and thumbnails for backup
   ansible.builtin.lineinfile:
     path: "{{ immich_restic_files_path }}"
     line: "{{ item }}"
   loop:
     - "{{ immich_compose_dir }}"
-    - "{{ immich_db_data_location if immich_db_data_location.startswith('/') else immich_compose_dir ~ '/' ~ immich_db_data_location }}"
     - "{{ immich_thumbs_location }}"
   when: immich_restic_stat.stat.exists

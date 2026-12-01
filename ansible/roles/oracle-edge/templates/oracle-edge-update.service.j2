@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly Oracle edge DNF update and conditional reboot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/oracle-edge-update
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=0

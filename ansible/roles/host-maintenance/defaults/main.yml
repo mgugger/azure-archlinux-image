@@ -1,0 +1,12 @@
+---
+host_maintenance_journal_max_use: 1G
+host_maintenance_journal_max_retention: 7day
+host_maintenance_audit_rules_file: /etc/audit/rules.d/bestpractice.rules
+host_maintenance_caddy_adguard_credentials_old: /etc/adguardhome/ui-credentials.json
+host_maintenance_caddy_adguard_credentials: /etc/caddy/adguard-ui-credentials.json
+host_maintenance_caddy_internal_bind_addresses: "{{ caddy_internal_bind_addresses | default(['100.64.0.10']) }}"
+host_maintenance_caddy_adguard_remote_uis: "{{ (private_deployment | default({})).adguard_remote_uis | default([]) }}"
+host_maintenance_console_2fa_enabled: false
+host_maintenance_console_user: "{{ (private_deployment | default({})).ssh_user | default('example') }}"
+host_maintenance_console_password: ""
+host_maintenance_totp_base32: ""

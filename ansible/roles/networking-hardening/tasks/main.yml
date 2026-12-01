@@ -1,7 +1,104 @@
 ---
 - name: Gather service facts
-  tags: [proxy]
+  tags: [proxy, firewall]
   ansible.builtin.service_facts:
+
+- name: Disable the legacy WireGuard tunnel
+  tags: [firewall]
+  ansible.builtin.systemd:
+    name: wg-quick@wg0.service
+    enabled: false
+    state: stopped
+  when: "'wg-quick@wg0.service' in ansible_facts.services"
+
+- name: Enforce post-quantum key exchange and Ed25519-only SSH server policy
+  tags: [ssh]
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/99-hardening.conf
+    owner: root
+    group: root
+    mode: '0644'
+    validate: /usr/bin/sshd -t -f %s
+    content: |
+      IgnoreRhosts yes
+      MaxAuthTries 3
+      HostbasedAuthentication no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+      PermitEmptyPasswords no
+      LoginGraceTime 1m
+      Compression yes
+      ClientAliveCountMax 2
+      AllowTcpForwarding yes
+      AllowStreamLocalForwarding no
+      X11Forwarding no
+      PermitTunnel no
+      GatewayPorts no
+      AllowAgentForwarding no
+      MaxSessions 2
+      TCPKeepAlive no
+      HostKey /etc/ssh/ssh_host_ed25519_key
+      Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com
+      MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com
+      KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
+      HostKeyAlgorithms ssh-ed25519,ssh-ed25519-cert-v01@openssh.com
+      PubkeyAcceptedAlgorithms ssh-ed25519,ssh-ed25519-cert-v01@openssh.com,sk-ssh-ed25519@openssh.com,sk-ssh-ed25519-cert-v01@openssh.com
+      CASignatureAlgorithms ssh-ed25519
+  notify: Reload sshd
+
+- name: Enforce post-quantum key exchange and Ed25519-only SSH client policy
+  tags: [ssh]
+  ansible.builtin.copy:
+    dest: /etc/ssh/ssh_config.d/99-hardening.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      Host *
+          Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com
+          MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com
+          KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
+          HostKeyAlgorithms ssh-ed25519,ssh-ed25519-cert-v01@openssh.com
+          PubkeyAcceptedAlgorithms ssh-ed25519,ssh-ed25519-cert-v01@openssh.com,sk-ssh-ed25519@openssh.com,sk-ssh-ed25519-cert-v01@openssh.com
+          CASignatureAlgorithms ssh-ed25519
+
+- name: Ensure sshdgenkeys systemd drop-in directory exists
+  tags: [ssh]
+  ansible.builtin.file:
+    path: /etc/systemd/system/sshdgenkeys.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Restrict sshdgenkeys to Ed25519 host key generation
+  tags: [ssh]
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/sshdgenkeys.service.d/ed25519-only.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      [Unit]
+      ConditionPathExists=!/etc/ssh/ssh_host_ed25519_key
+
+      [Service]
+      ExecStart=
+      ExecStart=/usr/bin/ssh-keygen -q -t ed25519 -f /etc/ssh/ssh_host_ed25519_key -N ""
+  notify: Reload systemd daemon
+
+- name: Remove legacy RSA and ECDSA SSH host keys
+  tags: [ssh]
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/ssh/ssh_host_rsa_key
+    - /etc/ssh/ssh_host_rsa_key.pub
+    - /etc/ssh/ssh_host_ecdsa_key
+    - /etc/ssh/ssh_host_ecdsa_key.pub
+  notify: Reload sshd
 
 - name: Validate the NetBird-only listener addresses
   tags: [firewall]
@@ -88,7 +185,7 @@
       - tinyproxy
     state: present
     update_cache: false
-  environment: "{{ (tinyproxy_running | bool) | ternary({'http_proxy': 'http://127.0.0.1:' ~ tinyproxy_port, 'https_proxy': 'http://127.0.0.1:' ~ tinyproxy_port, 'HTTP_PROXY': 'http://127.0.0.1:' ~ tinyproxy_port, 'HTTPS_PROXY': 'http://127.0.0.1:' ~ tinyproxy_port, 'no_proxy': 'localhost,127.0.0.1', 'NO_PROXY': 'localhost,127.0.0.1'}, {}) }}"
+  environment: "{{ (tinyproxy_running | bool) | ternary({'http_proxy': networking_hardening_proxy_url, 'https_proxy': networking_hardening_proxy_url, 'HTTP_PROXY': networking_hardening_proxy_url, 'HTTPS_PROXY': networking_hardening_proxy_url, 'no_proxy': 'localhost,127.0.0.1', 'NO_PROXY': 'localhost,127.0.0.1'}, {}) }}"
 
 - name: Ensure firewalld is absent
   community.general.pacman:
@@ -109,9 +206,11 @@
 # ── tinyproxy ──────────────────────────────────────────────────────────────
 
 - name: Configure tinyproxy local and NetBird access
+  tags: [proxy]
   ansible.builtin.import_tasks: tinyproxy.yml
 
 - name: Ensure tinyproxy systemd drop-in directory exists
+  tags: [proxy]
   ansible.builtin.file:
     path: /usr/lib/systemd/system/tinyproxy.service.d
     state: directory
@@ -120,6 +219,7 @@
     mode: '0755'
 
 - name: Deploy tinyproxy systemd hardening drop-in
+  tags: [proxy]
   ansible.builtin.copy:
     src: tinyproxy.service.d/00-hardening-common.conf
     dest: /usr/lib/systemd/system/tinyproxy.service.d/00-hardening-common.conf
@@ -130,15 +230,33 @@
     - Reload systemd daemon
     - Restart tinyproxy
 
-- name: Ensure tinyproxy filterlist file exists
+- name: Check whether tinyproxy filterlist exists
+  tags: [proxy]
+  ansible.builtin.stat:
+    path: /etc/tinyproxy/filter
+  register: tinyproxy_filterlist_stat
+
+- name: Ensure tinyproxy filterlist file permissions
+  tags: [proxy]
+  ansible.builtin.file:
+    path: /etc/tinyproxy/filter
+    state: file
+    owner: root
+    group: tinyproxy
+    mode: '0640'
+
+- name: Create tinyproxy filterlist when missing
+  tags: [proxy]
   ansible.builtin.file:
     path: /etc/tinyproxy/filter
     state: touch
     owner: root
     group: tinyproxy
     mode: '0640'
+  when: not tinyproxy_filterlist_stat.stat.exists
 
 - name: Ensure static allowed domains block exists in tinyproxy filterlist
+  tags: [proxy]
   ansible.builtin.blockinfile:
     path: /etc/tinyproxy/filter
     marker: "# {mark} MANAGED STATIC DOMAINS"
@@ -155,6 +273,7 @@
       github.com
       *.githubusercontent.com
       *.github.com
+      cdn.jsdelivr.net
       ghcr.io
       *.docker.io
       *.docker.com
@@ -173,9 +292,11 @@
 # Flush handlers now so tinyproxy is running with the correct config and
 # filter before nftables locks down outbound traffic.
 - name: Flush handlers before starting tinyproxy
+  tags: [proxy]
   ansible.builtin.meta: flush_handlers
 
 - name: Enable and start tinyproxy
+  tags: [proxy]
   ansible.builtin.systemd:
     name: tinyproxy
     enabled: true
@@ -245,8 +366,8 @@
     url: https://archlinux.org/mirrors/status/json/
     return_content: true
   environment:
-    http_proxy:  "http://127.0.0.1:{{ tinyproxy_port }}"
-    https_proxy: "http://127.0.0.1:{{ tinyproxy_port }}"
+    http_proxy: "{{ networking_hardening_proxy_url }}"
+    https_proxy: "{{ networking_hardening_proxy_url }}"
   register: mirror_status
 
 - name: Build filtered mirror hostname list
@@ -254,12 +375,12 @@
     arch_mirror_hostnames: >-
       {{ mirror_status.json.urls
          | selectattr('active',         'equalto', true)
-         | selectattr('protocol',       'in',      ['http', 'https'])
+         | selectattr('protocol',       'equalto', 'https')
          | selectattr('completion_pct', 'ge',      mirror_min_completion)
          | rejectattr('delay',          'none')
          | selectattr('delay',          'le',      mirror_max_delay)
          | map(attribute='url')
-         | map('regex_replace', '^https?://([^/:]+)[/:].*$', '\1')
+         | map('regex_replace', '^https://([^/:]+)[/:].*$', '\1')
          | unique | sort | list }}
 
 - name: Update MANAGED ARCH MIRRORS block in tinyproxy filterlist
@@ -269,15 +390,55 @@
     block: "{{ arch_mirror_hostnames | join('\n') }}"
   notify: Restart tinyproxy
 
+- name: Comment out plaintext HTTP entries in pacman mirrorlist
+  ansible.builtin.replace:
+    path: /etc/pacman.d/mirrorlist
+    regexp: '^\s*(Server\s*=\s*http://.*)$'
+    replace: '# \1'
+
+- name: Check whether pacman mirrorlist has an active HTTPS mirror
+  ansible.builtin.command:
+    argv: [/usr/bin/grep, -Eq, '^\s*Server\s*=\s*https://', /etc/pacman.d/mirrorlist]
+  register: networking_hardening_https_mirror_check
+  changed_when: false
+  failed_when: false
+
+- name: Ensure pacman mirrorlist includes an HTTPS mirror
+  ansible.builtin.lineinfile:
+    path: /etc/pacman.d/mirrorlist
+    line: 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch'
+    insertbefore: BOF
+    create: true
+    owner: root
+    group: root
+    mode: '0644'
+  when: networking_hardening_https_mirror_check.rc != 0
+
 - name: Refresh pacman package databases via tinyproxy
   ansible.builtin.command:
     cmd: /usr/bin/pacman --sync --refresh --noconfirm
   environment:
-    http_proxy:  "http://127.0.0.1:{{ tinyproxy_port }}"
-    https_proxy: "http://127.0.0.1:{{ tinyproxy_port }}"
-    HTTP_PROXY:  "http://127.0.0.1:{{ tinyproxy_port }}"
-    HTTPS_PROXY: "http://127.0.0.1:{{ tinyproxy_port }}"
+    http_proxy: "{{ networking_hardening_proxy_url }}"
+    https_proxy: "{{ networking_hardening_proxy_url }}"
+    HTTP_PROXY: "{{ networking_hardening_proxy_url }}"
+    HTTPS_PROXY: "{{ networking_hardening_proxy_url }}"
   changed_when: false
+
+- name: Preserve running kernel modules across Pacman kernel upgrades
+  community.general.pacman:
+    name: kernel-modules-hook
+    state: present
+    update_cache: false
+  environment:
+    http_proxy: "{{ networking_hardening_proxy_url }}"
+    https_proxy: "{{ networking_hardening_proxy_url }}"
+    HTTP_PROXY: "{{ networking_hardening_proxy_url }}"
+    HTTPS_PROXY: "{{ networking_hardening_proxy_url }}"
+
+- name: Clean up stale kernel module trees on subsequent boots
+  ansible.builtin.systemd:
+    name: linux-modules-cleanup.service
+    enabled: true
 
 # ── proxy environment ──────────────────────────────────────────────────────
 
@@ -289,10 +450,10 @@
     line: "{{ item.key }}={{ item.value }}"
     create: true
   loop:
-    - { key: http_proxy,  value: 'http://127.0.0.1:8888' }
-    - { key: HTTP_PROXY,  value: 'http://127.0.0.1:8888' }
-    - { key: https_proxy, value: 'http://127.0.0.1:8888' }
-    - { key: HTTPS_PROXY, value: 'http://127.0.0.1:8888' }
+    - { key: http_proxy,  value: '{{ networking_hardening_proxy_url }}' }
+    - { key: HTTP_PROXY,  value: '{{ networking_hardening_proxy_url }}' }
+    - { key: https_proxy, value: '{{ networking_hardening_proxy_url }}' }
+    - { key: HTTPS_PROXY, value: '{{ networking_hardening_proxy_url }}' }
     - { key: no_proxy,    value: '{{ networking_hardening_no_proxy }}' }
     - { key: NO_PROXY,    value: '{{ networking_hardening_no_proxy }}' }
 
@@ -304,10 +465,10 @@
     group: root
     mode: '0644'
     content: |
-      http_proxy=http://127.0.0.1:8888
-      https_proxy=http://127.0.0.1:8888
-      HTTP_PROXY=http://127.0.0.1:8888
-      HTTPS_PROXY=http://127.0.0.1:8888
+      http_proxy={{ networking_hardening_proxy_url }}
+      https_proxy={{ networking_hardening_proxy_url }}
+      HTTP_PROXY={{ networking_hardening_proxy_url }}
+      HTTPS_PROXY={{ networking_hardening_proxy_url }}
       no_proxy={{ networking_hardening_no_proxy }}
       NO_PROXY={{ networking_hardening_no_proxy }}
   notify: Restart running proxy consumers

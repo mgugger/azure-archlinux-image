@@ -10,6 +10,10 @@ restic_repository: rest:http://127.0.0.1:33333/restic
 restic_password: TODO
 restic_progress_fps: "0.16666"
 restic_retry_lock: 10m
+restic_cpu_quota: 100%
+restic_memory_high: 512M
+restic_memory_max: 768M
+restic_go_memory_limit: 512MiB
 
 # Seed file list and exclusions are created once and then preserved.
 restic_default_files_content: ""
@@ -24,3 +28,143 @@ restic_prune_randomized_delay: 8h
 restic_enabled_timers:
   - "restic@{{ restic_instance_name }}.timer"
   - "restic-forget-and-prune@{{ restic_instance_name }}.timer"
+
+restic_garage_enabled: false
+restic_garage_state_dir: /var/lib/rclone/garage
+restic_garage_bucket: rclone-garage-backup
+restic_garage_prefix: restic
+restic_garage_repository: "s3:http://127.0.0.1:3900/{{ restic_garage_bucket }}/{{ restic_garage_prefix }}"
+restic_garage_backup_on_calendar: "*-*-* 00/4:00:00"
+restic_garage_prune_on_calendar: weekly
+
+restic_application_backups: false
+restic_backup_staging_dir: /var/lib/backup-staging
+restic_backup_jobs: {}
+
+restic_backup_apps:
+  system:
+    paths:
+      - /etc/hosts
+      - /etc/mail.rc
+      - /etc/pacman.conf
+      - /etc/pacman.d/hooks
+      - /etc/audit/rules.d
+      - /etc/snapper
+      - /etc/nftables.conf
+      - /etc/environment
+      - /etc/systemd/system/proxy.env
+      - /etc/systemd/system/reboot-sched.*
+      - /usr/lib/systemd/system/cockpit.service.d
+      - /usr/lib/systemd/system/pacman-auto-update.service.d
+    required: [/etc/hosts, /etc/pacman.conf]
+  alloy:
+    paths: [/etc/alloy, /usr/lib/systemd/system/grafana-alloy.service.d]
+    required: [/etc/alloy]
+  caddy:
+    paths: [/etc/caddy, /var/lib/caddy, /usr/lib/systemd/system/caddy.service.d]
+    required: [/etc/caddy/Caddyfile, /var/lib/caddy]
+  rclone:
+    paths:
+      - "{{ rclone_onedrive_config_path | default('/var/lib/rclone/.config/rclone/rclone.conf') }}"
+      - /etc/systemd/system/rclone-*.service*
+      - /etc/rclone-gui
+      - /var/lib/rclone/garage
+    required:
+      - "{{ rclone_onedrive_config_path | default('/var/lib/rclone/.config/rclone/rclone.conf') }}"
+  wireguard:
+    paths: [/etc/wireguard, "{{ (private_deployment | default({})).wireguard_mobile_path | default('/home/example/wg_mobile') }}"]
+  tinyproxy:
+    paths: [/etc/tinyproxy, /usr/lib/systemd/system/tinyproxy.service.d]
+  vaultwarden:
+    paths:
+      - "{{ vaultwarden_env_file | default('/etc/vaultwarden.env') }}"
+      - /etc/vaultwarden
+      - /var/lib/vaultwarden
+      - /etc/systemd/system/vaultwarden*
+      - /usr/lib/systemd/system/vaultwarden.service.d
+      - "${RESTIC_BACKUP_STAGING}/vaultwarden"
+    required:
+      - "{{ vaultwarden_env_file | default('/etc/vaultwarden.env') }}"
+      - /var/lib/vaultwarden/db.sqlite3
+    sqlite: [/var/lib/vaultwarden/db.sqlite3]
+    exclude: [/var/lib/vaultwarden/icon_cache, /var/lib/vaultwarden/tmp]
+  trilium:
+    paths:
+      - "{{ trilium_next_server_data_dir | default('/home/trilium/trilium-data') }}"
+      - /etc/systemd/system/trilium*
+      - /usr/lib/systemd/system/trilium-next-server.service.d
+      - "${RESTIC_BACKUP_STAGING}/trilium"
+    required:
+      - "{{ trilium_next_server_data_dir | default('/home/trilium/trilium-data') }}/document.db"
+    sqlite:
+      - "{{ trilium_next_server_data_dir | default('/home/trilium/trilium-data') }}/document.db"
+    exclude:
+      - "{{ trilium_next_server_data_dir | default('/home/trilium/trilium-data') }}/backup"
+      - "{{ trilium_next_server_data_dir | default('/home/trilium/trilium-data') }}/log"
+  papra:
+    paths:
+      - /etc/containers/systemd/papra.container
+      - /etc/systemd/system/papra-proxy.*
+      - /etc/papra
+      - "{{ papra_environment_file | default('/etc/papra/papra.env') }}"
+      - "${RESTIC_BACKUP_STAGING}/papra"
+    required:
+      - /etc/containers/systemd/papra.container
+      - "{{ papra_database_dir | default('/var/lib/papra-db') }}/papra.sqlite"
+    sqlite:
+      - "{{ papra_database_dir | default('/var/lib/papra-db') }}/papra.sqlite"
+  papra-documents:
+    paths:
+      - "{{ papra_documents_dir | default('/mnt/media/Documents') }}"
+    required:
+      - "{{ papra_documents_dir | default('/mnt/media/Documents') }}"
+    mounts:
+      - "{{ papra_onedrive_mount | default('/mnt/media') }}"
+    nonempty:
+      - "{{ papra_documents_dir | default('/mnt/media/Documents') }}"
+  immich:
+    paths:
+      - "{{ immich_compose_dir | default('/etc/containers/systemd/immich') }}"
+      - /etc/systemd/system/immich-compose.service*
+      - "${RESTIC_BACKUP_STAGING}/immich"
+    required:
+      - "{{ immich_compose_dir | default('/etc/containers/systemd/immich') }}/.env"
+      - "{{ immich_compose_dir | default('/etc/containers/systemd/immich') }}/docker-compose.yml"
+    postgres:
+      container: immich_postgres
+      data_destination: /var/lib/postgresql/data
+  netbird:
+    paths:
+      - "{{ netbird_config_dir | default('/etc/netbird-server') }}"
+      - /etc/netbird-dashboard.env
+      - "{{ netbird_data_dir | default('/var/lib/netbird') }}"
+      - /etc/systemd/system/netbird-server.service.d
+      - /etc/systemd/system/netbird-dashboard.service.d
+      - "${RESTIC_BACKUP_STAGING}/netbird"
+    required:
+      - "{{ netbird_config_dir | default('/etc/netbird-server') }}"
+      - "{{ netbird_data_dir | default('/var/lib/netbird') }}"
+    sqlite_roots:
+      - "{{ netbird_data_dir | default('/var/lib/netbird') }}"
+    exclude:
+      - "{{ netbird_data_dir | default('/var/lib/netbird') }}/**/*.db*"
+      - "{{ netbird_data_dir | default('/var/lib/netbird') }}/**/*.sqlite*"
+  netbird-client:
+    paths: [/etc/netbird-client, /var/lib/netbird-client, /etc/systemd/system/netbird@client.service.d]
+    required: [/etc/netbird-client, /var/lib/netbird-client]
+  garage:
+    paths:
+      - /etc/garage
+      - /var/lib/rclone/garage
+      - /var/lib/garage/meta/node_key
+      - /var/lib/garage/meta/node_id
+    required: [/etc/garage/garage.toml, /var/lib/rclone/garage/state.json]
+  restic:
+    paths: ["{{ restic_config_dir }}"]
+    required: ["{{ restic_config_dir }}/{{ restic_instance_name }}.env", "{{ restic_config_dir }}/garage-password"]
+  home-page:
+    paths: [/usr/share/webapps/home_page]
+  bifrost:
+    paths: [/etc/bifrost, /etc/containers/systemd/bifrost.container, /var/lib/bifrost]
+  open-webui:
+    paths: [/etc/open-webui, "{{ open_webui_data_dir | default('/var/lib/open-webui') }}"]

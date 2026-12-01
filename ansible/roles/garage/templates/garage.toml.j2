@@ -1,0 +1,17 @@
+metadata_dir = {{ (garage_data_dir ~ '/meta') | to_json }}
+data_dir = {{ (garage_data_dir ~ '/data') | to_json }}
+metadata_snapshots_dir = {{ (garage_data_dir ~ '/snapshots') | to_json }}
+db_engine = "sqlite"
+replication_factor = 1
+block_ram_buffer_max = {{ garage_block_ram_buffer_max | to_json }}
+rpc_secret_file = {{ garage_secret_file | to_json }}
+rpc_bind_addr = {{ (garage_node_address ~ ':' ~ garage_rpc_port) | to_json }}
+rpc_public_addr = {{ (garage_node_address ~ ':' ~ garage_rpc_port) | to_json }}
+rpc_bind_outgoing = true
+bootstrap_peers = {{ garage_bootstrap_peers | default([]) | to_json }}
+
+[s3_api]
+api_bind_addr = {{ ('127.0.0.1:' ~ garage_s3_port) | to_json }}
+s3_region = {{ garage_s3_region | to_json }}
+public_endpoint = {{ ('https://' ~ garage_domain) | to_json }}
+public_endpoint_path_style = true

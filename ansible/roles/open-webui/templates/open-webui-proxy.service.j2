@@ -1,0 +1,16 @@
+[Unit]
+Description=Open WebUI on-demand HTTP proxy
+Requires=open-webui.service open-webui-proxy.socket
+After=open-webui.service open-webui-proxy.socket
+
+[Service]
+Type=notify
+ExecStartPre=/usr/bin/curl --noproxy 127.0.0.1 --fail --silent --show-error --output /dev/null --retry 180 --retry-all-errors --retry-delay 1 --retry-max-time 180 --connect-timeout 1 --max-time 3 http://127.0.0.1:{{ open_webui_backend_port }}/health
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --exit-idle-time={{ open_webui_idle_timeout }} 127.0.0.1:{{ open_webui_backend_port }}
+TimeoutStartSec=210
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

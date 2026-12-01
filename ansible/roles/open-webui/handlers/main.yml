@@ -13,6 +13,16 @@
     state: restarted
   when: not ansible_check_mode
 
+- name: Reconfigure Open WebUI activation
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: stopped
+  loop:
+    - open-webui.service
+    - open-webui-proxy.service
+  failed_when: false
+  when: not ansible_check_mode
+
 - name: Reload Caddy for Open WebUI
   ansible.builtin.systemd:
     name: caddy.service

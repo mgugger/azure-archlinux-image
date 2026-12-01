@@ -5,6 +5,9 @@ http://{{ netbird_domain }} {
 https://{{ netbird_domain }} {
     bind {{ caddy_public_bind_addresses | default(['192.0.2.10']) | join(' ') }}
     tls {
+        protocols tls1.3
+        curves x25519mlkem768 x25519
+        key_type {{ netbird_tls_key_type }}
         issuer acme {
             dir https://acme-v02.api.letsencrypt.org/directory
         }

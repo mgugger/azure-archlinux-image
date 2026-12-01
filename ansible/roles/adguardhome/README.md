@@ -18,7 +18,7 @@ connected NetBird client first. Included after `netbird-client` in `local.yml`.
   two IPs on TCP 443. The role checks and applies the managed base table without
   flushing NetBird/Podman tables. It never grants general outbound HTTPS.
 - Filter updates: AdGuard's native `http_proxy` setting points to
-  `http://127.0.0.1:8888`; the filter host is added to tinyproxy's allowlist.
+  `http://proxy:8888`; the filter host is added to tinyproxy's allowlist.
   The blocking filter updates every 24 hours. This setting applies to AdGuard's
   internal HTTP client, not its separate DoH transport. No proxy environment
   variables are installed on the service; inherited variables are unset.

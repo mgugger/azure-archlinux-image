@@ -1,0 +1,9 @@
+[Unit]
+Description=Open WebUI on-demand HTTP listener
+
+[Socket]
+ListenStream=127.0.0.1:{{ open_webui_port }}
+NoDelay=true
+
+[Install]
+WantedBy=sockets.target

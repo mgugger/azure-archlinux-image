@@ -8,6 +8,8 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
+import yaml
+
 from test_app_roles import ROLES_DIR, load_yaml
 
 SCRIPT = ROLES_DIR / 'jellyfin/files/configure-settings.py'
@@ -116,6 +118,47 @@ class JellyfinSettingsTests(unittest.TestCase):
         self.assertIn('not ansible_check_mode', apply['when'])
         self.assertEqual(apply['block'][0]['ansible.builtin.systemd']['state'], 'stopped')
         self.assertEqual(apply['always'][0]['ansible.builtin.systemd']['state'], 'started')
+
+    def test_media_filesystem_probe_runs_in_check_mode(self):
+        tasks = load_yaml(ROLES_DIR / 'jellyfin/tasks/main.yml')
+        probe = next(task for task in tasks if task['name'] == 'Detect media path filesystem type')
+        self.assertFalse(probe['check_mode'])
+
+    def test_restic_removes_opted_out_app_sources_and_preserves_other_paths(self):
+        source_list = self.root / 'root.files'
+        source_list.write_text('/etc/jellyfin\n/var/lib/jellyfin/data\n'
+                               '/var/backups/jellyfin-settings\n/etc/jellyfin-other\n/var/lib/papra-db\n'
+                               '/var/lib/open-webui\n/etc/open-webui/secret.env\n'
+                               '/srv/custom.open-webui/subdir\n/srv/customXopen-webui\n/etc/caddy/Caddyfile\n')
+        exclude_list = self.root / 'root.exclude'
+        exclude_list.write_text('.snapshots/*\n')
+        tasks = load_yaml(ROLES_DIR / 'restic/tasks/main.yml')
+        selected = [task for task in tasks if task['name'] in (
+            'Remove Jellyfin paths from the Restic source list',
+            'Exclude Jellyfin data under broader Restic sources',
+            'Remove Open WebUI paths from the Restic source list',
+            'Exclude Open WebUI data under broader Restic sources',
+        )]
+        self.assertEqual(len(selected), 4)
+        playbook = self.root / 'restic.yml'
+        playbook.write_text(yaml.safe_dump([{
+            'hosts': 'localhost', 'connection': 'local', 'gather_facts': False,
+            'vars': {'restic_config_dir': str(self.root), 'restic_instance_name': 'root',
+                     'restic_application_backups': False,
+                     'open_webui_data_dir': '/srv/custom.open-webui/'},
+            'tasks': selected,
+        }]))
+        command = ['ansible-playbook', '-i', 'localhost,', str(playbook)]
+        subprocess.run(command, capture_output=True, text=True, check=True)
+        self.assertEqual(source_list.read_text(), '/etc/jellyfin-other\n/var/lib/papra-db\n'
+                         '/srv/customXopen-webui\n/etc/caddy/Caddyfile\n')
+        self.assertEqual(exclude_list.read_text().splitlines(), [
+            '.snapshots/*', '/etc/jellyfin', '/var/lib/jellyfin',
+            '/var/backups/jellyfin-settings', '/var/lib/open-webui',
+            '/srv/custom.open-webui', '/etc/open-webui',
+        ])
+        second = subprocess.run(command, capture_output=True, text=True, check=True)
+        self.assertIn('changed=0', second.stdout)
 
 
 if __name__ == '__main__':

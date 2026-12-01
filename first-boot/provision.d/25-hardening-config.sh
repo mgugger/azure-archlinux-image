@@ -6,11 +6,13 @@ if [[ -z "${MOUNT_ROOT:-}" ]]; then
     exit 1
 fi
 
-mkdir -p "${MOUNT_ROOT}/etc/ssh/sshd_config.d"
+mkdir -p "${MOUNT_ROOT}/etc/ssh/sshd_config.d" "${MOUNT_ROOT}/etc/ssh/ssh_config.d"
 cat > "${MOUNT_ROOT}/etc/ssh/sshd_config.d/99-hardening.conf" << 'EOF'
 IgnoreRhosts yes
 MaxAuthTries 3
 HostbasedAuthentication no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
 PermitRootLogin no
 PermitEmptyPasswords no
 LoginGraceTime 1m
@@ -24,12 +26,46 @@ GatewayPorts no
 AllowAgentForwarding no
 MaxSessions 2
 TCPKeepAlive no
-Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com
+HostKey /etc/ssh/ssh_host_ed25519_key
+Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com
 MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com
-KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org
-HostKeyAlgorithms ssh-ed25519,ecdsa-sha2-nistp256
-PubkeyAcceptedAlgorithms ssh-ed25519,ecdsa-sha2-nistp256
+KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
+HostKeyAlgorithms ssh-ed25519,ssh-ed25519-cert-v01@openssh.com
+PubkeyAcceptedAlgorithms ssh-ed25519,ssh-ed25519-cert-v01@openssh.com,sk-ssh-ed25519@openssh.com,sk-ssh-ed25519-cert-v01@openssh.com
+CASignatureAlgorithms ssh-ed25519
 EOF
+
+cat > "${MOUNT_ROOT}/etc/ssh/ssh_config.d/99-hardening.conf" << 'EOF'
+Host *
+    Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com
+    MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com
+    KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
+    HostKeyAlgorithms ssh-ed25519,ssh-ed25519-cert-v01@openssh.com
+    PubkeyAcceptedAlgorithms ssh-ed25519,ssh-ed25519-cert-v01@openssh.com,sk-ssh-ed25519@openssh.com,sk-ssh-ed25519-cert-v01@openssh.com
+    CASignatureAlgorithms ssh-ed25519
+EOF
+
+mkdir -p "${MOUNT_ROOT}/etc/cloud/cloud.cfg.d"
+cat > "${MOUNT_ROOT}/etc/cloud/cloud.cfg.d/99-ssh-ed25519-only.cfg" << 'EOF'
+ssh_genkeytypes:
+  - ed25519
+EOF
+
+mkdir -p "${MOUNT_ROOT}/etc/systemd/system/sshdgenkeys.service.d"
+cat > "${MOUNT_ROOT}/etc/systemd/system/sshdgenkeys.service.d/ed25519-only.conf" << 'EOF'
+[Unit]
+ConditionPathExists=!/etc/ssh/ssh_host_ed25519_key
+
+[Service]
+ExecStart=
+ExecStart=/usr/bin/ssh-keygen -q -t ed25519 -f /etc/ssh/ssh_host_ed25519_key -N ""
+EOF
+
+rm -f \
+    "${MOUNT_ROOT}/etc/ssh/ssh_host_rsa_key" \
+    "${MOUNT_ROOT}/etc/ssh/ssh_host_rsa_key.pub" \
+    "${MOUNT_ROOT}/etc/ssh/ssh_host_ecdsa_key" \
+    "${MOUNT_ROOT}/etc/ssh/ssh_host_ecdsa_key.pub"
 
 # Keep su restricted to wheel group.
 if [[ -f "${MOUNT_ROOT}/etc/pam.d/su-l" ]]; then
@@ -75,6 +111,13 @@ if [[ -f "${MOUNT_ROOT}/etc/profile" ]]; then
 fi
 
 mkdir -p "${MOUNT_ROOT}/etc/systemd/timesyncd.conf.d"
+mkdir -p "${MOUNT_ROOT}/etc/systemd/journald.conf.d"
+cat > "${MOUNT_ROOT}/etc/systemd/journald.conf.d/10-storage-limits.conf" << 'EOF'
+[Journal]
+SystemMaxUse=1G
+MaxRetentionSec=7day
+EOF
+
 cat > "${MOUNT_ROOT}/etc/systemd/timesyncd.conf.d/10-ntp.conf" << 'EOF'
 [Time]
 NTP=time.windows.com

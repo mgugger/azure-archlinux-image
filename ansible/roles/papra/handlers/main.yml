@@ -1,9 +1,38 @@
 ---
-- name: Reload systemd for Papra
+# Reload first so newly installed units and regenerated Quadlets are known.
+# Release the public port and stop the old container listener before binding
+# the socket; never restart the app directly into an idle state.
+- name: Reload systemd for Papra activation
   ansible.builtin.systemd:
     daemon_reload: true
+  listen: Reconfigure Papra activation
 
-- name: Restart Papra
+- name: Stop Papra activation socket during reconfiguration
+  ansible.builtin.systemd:
+    name: "{{ papra_proxy_name }}.socket"
+    state: stopped
+  listen: Reconfigure Papra activation
+
+- name: Stop Papra proxy during reconfiguration
+  ansible.builtin.systemd:
+    name: "{{ papra_proxy_name }}.service"
+    state: stopped
+  listen: Reconfigure Papra activation
+
+- name: Stop Papra during reconfiguration
   ansible.builtin.systemd:
     name: papra.service
-    state: restarted
+    state: stopped
+  listen: Reconfigure Papra activation
+
+- name: Start Papra activation socket after reconfiguration
+  ansible.builtin.systemd:
+    name: "{{ papra_proxy_name }}.socket"
+    enabled: true
+    state: started
+  listen: Reconfigure Papra activation
+
+- name: Reload Caddy for Papra
+  ansible.builtin.systemd:
+    name: caddy.service
+    state: reloaded

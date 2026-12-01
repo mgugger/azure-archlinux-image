@@ -1,0 +1,15 @@
+---
+- name: Reload Oracle edge systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Restart Oracle edge Alloy
+  ansible.builtin.systemd:
+    name: "{{ oracle_edge_alloy_service }}"
+    state: restarted
+
+- name: Reload Oracle edge sshd
+  ansible.builtin.systemd:
+    name: sshd.service
+    state: reloaded
+

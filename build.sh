@@ -78,6 +78,9 @@ pcr_keypair_matches() {
 
     [[ -s "$private_key_path" && -s "$public_key_path" ]] || return 1
 
+    openssl pkey -in "$private_key_path" -text -noout 2>/dev/null \
+        | grep -Eq 'ASN1 OID:[[:space:]]*prime256v1|NIST CURVE:[[:space:]]*P-256' || return 1
+
     local private_pub_sha public_sha
     private_pub_sha="$(openssl pkey -in "$private_key_path" -pubout 2>/dev/null | sha256sum | awk '{print $1}')" || return 1
     public_sha="$(openssl pkey -pubin -in "$public_key_path" -pubout 2>/dev/null | sha256sum | awk '{print $1}')" || return 1
@@ -282,7 +285,7 @@ fi
 cat > "${WORK_DIR}/squashfs-root/etc/systemd/zram-generator.conf" << 'EOF'
 [zram0]
 # Keep bootstrap resilient on low-memory VM sizes.
-zram-size = min(ram / 2, 4096)
+zram-size = min(ram, 4096)
 compression-algorithm = zstd
 swap-priority = 100
 EOF
@@ -835,7 +838,7 @@ if [[ -n "${EXISTING_PCR_PRIVATE_KEY}" && -n "${EXISTING_PCR_PUBLIC_KEY}" ]]; th
     printf '%s\n' "${EXISTING_PCR_PUBLIC_KEY}" > "${PCR_SIGNING_PUBLIC_KEY_PATH}"
 
     if ! pcr_keypair_matches "${PCR_SIGNING_PRIVATE_KEY_PATH}" "${PCR_SIGNING_PUBLIC_KEY_PATH}"; then
-        echo ":: Existing PCR signing keys do not match — regenerating keypair."
+        echo ":: Existing PCR signing keys do not match expected EC P-256 keypair — regenerating keypair."
         EXISTING_PCR_PRIVATE_KEY=""
         EXISTING_PCR_PUBLIC_KEY=""
     fi
@@ -845,11 +848,12 @@ if [[ -z "${EXISTING_PCR_PRIVATE_KEY}" || -z "${EXISTING_PCR_PUBLIC_KEY}" ]]; th
     if [[ -n "${EXISTING_PCR_PRIVATE_KEY}" || -n "${EXISTING_PCR_PUBLIC_KEY}" ]]; then
         echo ":: Partial PCR signing keypair found — regenerating keypair."
     else
-        echo ":: No existing PCR signing keypair found — generating new keypair."
+        echo ":: No existing PCR signing keypair found — generating new EC P-256 keypair."
     fi
 
-    openssl genrsa -out "${PCR_SIGNING_PRIVATE_KEY_PATH}" 2048 >/dev/null 2>&1
-    openssl rsa -in "${PCR_SIGNING_PRIVATE_KEY_PATH}" -pubout \
+    openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
+        -out "${PCR_SIGNING_PRIVATE_KEY_PATH}" >/dev/null 2>&1
+    openssl pkey -in "${PCR_SIGNING_PRIVATE_KEY_PATH}" -pubout \
         -out "${PCR_SIGNING_PUBLIC_KEY_PATH}" >/dev/null 2>&1
 
     if ! pcr_keypair_matches "${PCR_SIGNING_PRIVATE_KEY_PATH}" "${PCR_SIGNING_PUBLIC_KEY_PATH}"; then

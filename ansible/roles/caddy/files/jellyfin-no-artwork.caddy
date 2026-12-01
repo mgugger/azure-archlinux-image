@@ -1,0 +1,10 @@
+# Artwork disabled for this Jellyfin endpoint, including native clients.
+# Original image files and Jellyfin database associations are untouched.
+@jellyfinArtwork {
+    method GET HEAD
+    path_regexp jellyfinArtwork (?i)(/images(/|$)|^/branding/splashscreen$)
+}
+handle @jellyfinArtwork {
+    header Cache-Control "private, max-age=300"
+    respond "" 204
+}

@@ -27,6 +27,9 @@ class TriliumActivationTests(unittest.TestCase):
         self.assertIn("StopWhenUnneeded=yes", override)
         self.assertIn("Environment=TRILIUM_HOST=127.0.0.1", override)
         self.assertIn("Environment=TRILIUM_PORT={{ trilium_next_server_backend_port }}", override)
+        for directive in ("After=network-online.target", "Wants=network-online.target",
+                          "CPUQuota=", "MemoryHigh=", "MemoryMax=", "TasksMax=", "OOMPolicy="):
+            self.assertNotIn(directive, override)
         app_task = next(t["ansible.builtin.systemd"] for t in tasks
                         if t["name"] == "Disable direct Trilium boot activation")
         self.assertFalse(app_task["enabled"])

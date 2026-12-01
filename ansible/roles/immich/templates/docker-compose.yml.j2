@@ -10,11 +10,13 @@ services:
     env_file:
       - .env
     ports:
-      - "{{ immich_port }}:2283"
+      - "127.0.0.1:{{ immich_port }}:2283"
     depends_on:
       - redis
       - database
     restart: always
+    cpus: {{ immich_server_cpus }}
+    mem_limit: {{ immich_server_memory }}
     healthcheck:
       disable: false
 
@@ -26,12 +28,16 @@ services:
     env_file:
       - .env
     restart: always
+    cpus: {{ immich_machine_learning_cpus }}
+    mem_limit: {{ immich_machine_learning_memory }}
     healthcheck:
       disable: false
 
   redis:
     container_name: immich_redis
     image: {{ immich_redis_image | to_json }}
+    cpus: {{ immich_redis_cpus }}
+    mem_limit: {{ immich_redis_memory }}
     healthcheck:
       test: redis-cli ping || exit 1
     restart: always
@@ -48,6 +54,8 @@ services:
       - ${DB_DATA_LOCATION}:/var/lib/postgresql/data
     shm_size: 128mb
     restart: always
+    cpus: {{ immich_database_cpus }}
+    mem_limit: {{ immich_database_memory }}
     healthcheck:
       disable: false
 

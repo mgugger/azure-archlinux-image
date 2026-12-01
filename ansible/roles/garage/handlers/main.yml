@@ -1,0 +1,14 @@
+---
+- name: Reload systemd for Garage
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Restart Garage
+  ansible.builtin.systemd:
+    name: garage.service
+    state: restarted
+
+- name: Reload Caddy for Garage
+  ansible.builtin.systemd:
+    name: caddy.service
+    state: reloaded

@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 """Require successful upstream resolution over both client DNS transports."""
 import socket
 import struct

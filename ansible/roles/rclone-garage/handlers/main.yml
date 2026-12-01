@@ -1,0 +1,32 @@
+---
+- name: Reload systemd for Garage rclone
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Restart existing rclone mounts for GUI access
+  ansible.builtin.systemd:
+    name: "rclone-{{ item }}.service"
+    state: restarted
+  loop: [onedrive, media]
+
+- name: Restart Garage rclone mounts
+  ansible.builtin.systemd:
+    name: "rclone-{{ item.name }}.service"
+    state: restarted
+  loop: "{{ rclone_garage_mounts }}"
+
+- name: Restart rclone media consumers
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: restarted
+  loop: "{{ rclone_garage_media_services }}"
+
+- name: Restart Garage rclone GUI
+  ansible.builtin.systemd:
+    name: rclone-gui.service
+    state: restarted
+
+- name: Reload Caddy for Garage rclone
+  ansible.builtin.systemd:
+    name: caddy.service
+    state: reloaded

@@ -13,11 +13,13 @@ PidFile "/run/tinyproxy/tinyproxy.pid"
 MaxClients 100
 Allow 127.0.0.1
 Allow ::1
+Allow 10.88.0.0/16
 Allow 10.89.0.0/24
 {% for client in tinyproxy_netbird_allowed_clients %}
 Allow {{ client }}
 {% endfor %}
 ViaProxyName "tinyproxy"
+ConnectPort 443
 
 Filter "/etc/tinyproxy/filter"
 FilterType fnmatch

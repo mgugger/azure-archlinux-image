@@ -1,0 +1,240 @@
+---
+- name: Validate Garage node and shared secret
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.os_family in ['Archlinux', 'RedHat']
+      - garage_node_address is match('^100[.](6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])[.][0-9]{1,3}[.][0-9]{1,3}$')
+      - garage_rpc_secret is match('^[a-f0-9]{64}$')
+      - (inventory_hostname in groups['garage_storage']) != (inventory_hostname in groups['garage_gateways'])
+      - garage_node_zone | length > 0
+      - inventory_hostname not in groups['garage_storage'] or garage_capacity_bytes | default(0) | int > 0
+      - garage_domain is match('^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?[.])+[a-zA-Z]{2,63}$')
+      - not garage_domain.endswith('.example.com')
+    fail_msg: Supply a persistent 64-character hexadecimal garage_rpc_secret and valid node settings.
+  no_log: true
+
+- name: Verify the Garage address belongs to NetBird
+  ansible.builtin.command:
+    argv: [ip, -4, -o, addr, show, dev, wt0]
+  register: garage_netbird_address
+  changed_when: false
+  failed_when: garage_node_address ~ '/' not in garage_netbird_address.stdout
+
+- name: Install Garage from the Arch repository
+  community.general.pacman:
+    name: garage
+    state: present
+    update_cache: false
+  environment:
+    http_proxy: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    https_proxy: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+  when: ansible_facts.os_family == 'Archlinux'
+
+- name: Verify the Arch Garage version matches the cluster image
+  ansible.builtin.command:
+    argv: [/usr/bin/garage, --version]
+  register: garage_arch_version
+  changed_when: false
+  failed_when: garage_arch_version.stdout is not search('v' ~ (garage_version | regex_escape) ~ '(\\s|$)')
+  when: ansible_facts.os_family == 'Archlinux'
+
+- name: Create the packaged Arch Garage account
+  ansible.builtin.command:
+    argv: [/usr/bin/systemd-sysusers, /usr/lib/sysusers.d/garage.conf]
+  changed_when: false
+  when: ansible_facts.os_family == 'Archlinux'
+
+- name: Install Podman on Oracle Linux
+  ansible.builtin.dnf:
+    name: podman
+    state: present
+    disablerepo: NetBird
+  when: ansible_facts.os_family == 'RedHat'
+
+- name: Create Oracle Garage group
+  ansible.builtin.group:
+    name: garage
+    system: true
+  when: ansible_facts.os_family == 'RedHat'
+
+- name: Create Oracle Garage account
+  ansible.builtin.user:
+    name: garage
+    group: garage
+    system: true
+    home: "{{ garage_data_dir }}"
+    create_home: false
+    shell: /sbin/nologin
+  when: ansible_facts.os_family == 'RedHat'
+
+- name: Read Garage account identity
+  ansible.builtin.getent:
+    database: passwd
+    key: garage
+
+- name: Record Garage account and local CLI
+  ansible.builtin.set_fact:
+    garage_uid: "{{ ansible_facts.getent_passwd['garage'][1] }}"
+    garage_gid: "{{ ansible_facts.getent_passwd['garage'][2] }}"
+    garage_cli: "{{ ['/usr/bin/garage', '-c', garage_config_file] if ansible_facts.os_family == 'Archlinux' else ['/usr/bin/podman', 'exec', 'garage', '/garage', '-c', garage_config_file] }}"
+
+- name: Create private Garage configuration directory
+  ansible.builtin.file:
+    path: "{{ garage_config_dir }}"
+    state: directory
+    owner: root
+    group: garage
+    mode: '0750'
+
+- name: Inspect existing Garage RPC secret
+  ansible.builtin.stat:
+    path: "{{ garage_secret_file }}"
+  register: garage_secret_stat
+  no_log: true
+
+- name: Inspect existing Garage node identity
+  ansible.builtin.stat:
+    path: "{{ garage_data_dir }}/meta/node_key"
+  register: garage_identity_stat
+
+- name: Require the original secret for an existing Garage node
+  ansible.builtin.assert:
+    that: not garage_identity_stat.stat.exists or garage_secret_stat.stat.exists
+    fail_msg: Restore the original Garage RPC secret before managing this existing node.
+
+- name: Read existing Garage RPC secret
+  ansible.builtin.slurp:
+    src: "{{ garage_secret_file }}"
+  register: garage_existing_secret
+  when: garage_secret_stat.stat.exists
+  no_log: true
+
+- name: Refuse to replace an existing Garage RPC secret
+  ansible.builtin.assert:
+    that: garage_existing_secret.content | b64decode | trim == garage_rpc_secret
+    fail_msg: The supplied Garage RPC secret differs from the existing secret. Restore the original secret.
+  when: garage_secret_stat.stat.exists
+  no_log: true
+
+- name: Install Garage RPC secret
+  ansible.builtin.copy:
+    content: "{{ garage_rpc_secret }}\n"
+    dest: "{{ garage_secret_file }}"
+    owner: garage
+    group: garage
+    mode: '0600'
+  register: garage_secret_install
+  notify: Restart Garage
+  no_log: true
+  diff: false
+
+- name: Create persistent Garage directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: garage
+    group: garage
+    mode: '0750'
+  loop:
+    - "{{ garage_data_dir }}"
+    - "{{ garage_data_dir }}/meta"
+    - "{{ garage_data_dir }}/data"
+    - "{{ garage_data_dir }}/snapshots"
+
+- name: Initialize Garage configuration without overwriting existing peers
+  ansible.builtin.template:
+    src: garage.toml.j2
+    dest: "{{ garage_config_file }}"
+    owner: root
+    group: garage
+    mode: '0640'
+    force: false
+  notify: Restart Garage
+
+- name: Create Arch Garage service drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/garage.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: ansible_facts.os_family == 'Archlinux'
+
+- name: Configure Arch Garage service
+  ansible.builtin.template:
+    src: garage-arch.conf.j2
+    dest: /etc/systemd/system/garage.service.d/10-ansible.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: [Reload systemd for Garage, Restart Garage]
+  when: ansible_facts.os_family == 'Archlinux'
+
+- name: Create Oracle Quadlet directory
+  ansible.builtin.file:
+    path: /etc/containers/systemd
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: ansible_facts.os_family == 'RedHat'
+
+- name: Configure Oracle Garage Quadlet
+  ansible.builtin.template:
+    src: garage.container.j2
+    dest: /etc/containers/systemd/garage.container
+    owner: root
+    group: root
+    mode: '0644'
+  notify: [Reload systemd for Garage, Restart Garage]
+  when: ansible_facts.os_family == 'RedHat'
+
+- name: Inspect Arch Garage start-limit state after changing the secret file
+  ansible.builtin.command:
+    argv: [systemctl, show, garage.service, --property=Result, --value]
+  register: garage_arch_service_result
+  changed_when: false
+  when:
+    - ansible_facts.os_family == 'Archlinux'
+    - garage_secret_install.changed
+
+- name: Clear Arch Garage start limit after changing the secret file
+  ansible.builtin.command:
+    argv: [systemctl, reset-failed, garage.service]
+  changed_when: true
+  when:
+    - ansible_facts.os_family == 'Archlinux'
+    - garage_secret_install.changed
+    - garage_arch_service_result.stdout == 'start-limit-hit'
+
+- name: Apply Garage service configuration
+  ansible.builtin.meta: flush_handlers
+
+- name: Start Garage
+  ansible.builtin.systemd:
+    name: garage.service
+    state: started
+    enabled: "{{ true if ansible_facts.os_family == 'Archlinux' else omit }}"
+
+- name: Persist the Oracle Garage Quadlet at boot
+  ansible.builtin.file:
+    src: /run/systemd/generator/garage.service
+    dest: /etc/systemd/system/multi-user.target.wants/garage.service
+    state: link
+    force: true
+  when: ansible_facts.os_family == 'RedHat'
+
+- name: Wait for the local Garage RPC listener
+  ansible.builtin.wait_for:
+    host: "{{ garage_node_address }}"
+    port: "{{ garage_rpc_port }}"
+    timeout: 120
+
+- name: Read the persistent Garage node identifier
+  ansible.builtin.command:
+    argv: "{{ garage_cli + ['node', 'id', '--quiet'] }}"
+  register: garage_node_id
+  changed_when: false
+  retries: 10
+  delay: 3
+  until: garage_node_id.rc == 0 and garage_node_id.stdout is match('^[a-f0-9]{64}@')

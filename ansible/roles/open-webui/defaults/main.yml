@@ -1,11 +1,22 @@
 ---
 open_webui_package_name: open-webui
 open_webui_domain: chat.example.com
+# Stable Caddy upstream and systemd activation socket.
 open_webui_port: 3000
+# Backend listener; bound only while Open WebUI is active.
+open_webui_backend_port: 3002
+open_webui_idle_timeout: 5min
 open_webui_bifrost_url: "http://127.0.0.1:{{ bifrost_port | default(8086) }}/openai/v1"
 open_webui_admin_email: "admin@{{ open_webui_domain }}"
 open_webui_data_dir: /var/lib/open-webui
-open_webui_proxy_url: http://127.0.0.1:8888
+open_webui_cache_dir: /var/cache/open-webui
+open_webui_tool_dir: /var/lib/open-webui/uv-tools
+open_webui_tool_bin_dir: /var/lib/open-webui/bin
+open_webui_version_file: /var/lib/open-webui/.open-webui-package-version
+open_webui_cpu_quota: 150%
+open_webui_memory_high: 1152M
+open_webui_memory_max: 1536M
+open_webui_proxy_url: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
 # The gateway hostname is added automatically, including for remote VMs.
 open_webui_no_proxy: "{{ networking_hardening_no_proxy | default('localhost,127.0.0.1,::1,100.64.0.0/10,.netbird.selfhosted') }}"
 # Optional public CA certificate already provisioned on this VM. For a remote
@@ -14,7 +25,6 @@ open_webui_gateway_ca_file: ''
 open_webui_ca_bundle: /etc/ssl/cert.pem
 open_webui_caddyfile: /etc/caddy/Caddyfile
 open_webui_caddy_site_file: /etc/caddy/sites/internal/open-webui.caddy
-open_webui_restic_files_path: /etc/restic/root.files
 open_webui_proxy_domains:
   - aur.archlinux.org
   - github.com

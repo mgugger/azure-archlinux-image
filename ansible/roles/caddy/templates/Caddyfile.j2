@@ -4,6 +4,7 @@
     email {{ caddy_acme_email }}
     # One public issuer policy lets the primary hostname share its certificate
     # across listeners without creating duplicate per-site automation policies.
+    key_type {{ caddy_public_key_type }}
     cert_issuer acme {
         dir https://acme-v02.api.letsencrypt.org/directory
     }
@@ -11,6 +12,8 @@
     skip_install_trust
     metrics
     servers {
+        strict_sni_host on
+        0rtt off
         timeouts {
             read_body_idle {{ caddy_netbird_idle_timeout }}
             write_idle {{ caddy_netbird_idle_timeout }}
@@ -46,6 +49,10 @@ http://:80 {
 }
 https://:443 {
     bind {{ caddy_public_bind_addresses | join(' ') }}
+    tls {
+        protocols tls1.3
+        curves x25519mlkem768 x25519
+    }
     respond 404
 }
 http://:80 {
@@ -63,7 +70,10 @@ http://{{ caddy_public_domain }} {
 }
 https://{{ caddy_public_domain }} {
     bind {{ caddy_public_bind_addresses | join(' ') }}
-    # HTML content is managed outside this role.
+    tls {
+        protocols tls1.3
+        curves x25519mlkem768 x25519
+    }
     handle / {
         root * /usr/share/webapps/empty_page
         file_server
@@ -88,7 +98,6 @@ http://{{ caddy_public_domain }} {
 }
 https://{{ caddy_public_domain }} {
     bind {{ caddy_internal_bind_addresses | join(' ') }}
-    # HTML content is managed outside this role.
     handle / {
         root * /usr/share/webapps/empty_page
         file_server
@@ -116,15 +125,7 @@ https://{{ site.domain }} {
     bind {{ caddy_internal_bind_addresses | join(' ') }}
     tls internal
 {% if caddy_jellyfin_disable_artwork and site.upstream | default('') == caddy_jellyfin_upstream %}
-    # Prevent indexed artwork from fetching originals through the media mount.
-    @jellyfinArtwork {
-        method GET HEAD
-        path_regexp jellyfinArtwork (?i)(/images(/|$)|^/branding/splashscreen$)
-    }
-    handle @jellyfinArtwork {
-        header Cache-Control "private, max-age=300"
-        respond "" 204
-    }
+    import /etc/caddy/snippets/jellyfin-no-artwork.caddy
 {% endif %}
 {% for route in site.routes | default([site]) %}
     handle {{ route.path | default('') }} {
@@ -136,7 +137,7 @@ https://{{ site.domain }} {
         file_server
 {% else %}
         reverse_proxy {{ route.upstream }} {
-{% if route.socket_activation | default(false) %}
+{% if (route.socket_activation | default(false)) or (route.upstream | default('') == '127.0.0.1:' ~ (papra_port | default(1221) | string)) %}
             transport http {
                 keepalive off
             }

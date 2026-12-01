@@ -1,0 +1,28 @@
+[Unit]
+Description=Garage object storage
+Wants=network-online.target netbird.service
+After=network-online.target netbird.service
+
+[Container]
+Image={{ garage_image }}
+ContainerName=garage
+Network=host
+User={{ garage_uid }}:{{ garage_gid }}
+Volume={{ garage_config_dir }}:{{ garage_config_dir }}:Z
+Volume={{ garage_data_dir }}:{{ garage_data_dir }}:Z
+Environment=GARAGE_CONFIG_FILE={{ garage_config_file }}
+HttpProxy=false
+NoNewPrivileges=true
+DropCapability=all
+
+[Service]
+Restart=always
+RestartSec=10s
+TimeoutStartSec=300
+MemoryHigh={{ garage_memory_high }}
+MemoryMax={{ garage_memory_max }}
+TasksMax=256
+OOMPolicy=stop
+
+[Install]
+WantedBy=multi-user.target

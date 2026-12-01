@@ -179,25 +179,25 @@
 - name: Add http_proxy to environment
   ansible.builtin.lineinfile:
     path: /mnt/etc/environment
-    line: http_proxy=http://127.0.0.1:8888
+    line: http_proxy=http://proxy:8888
     create: yes
 
 - name: Add HTTP_PROXY to environment
   ansible.builtin.lineinfile:
     path: /mnt/etc/environment
-    line: HTTP_PROXY=http://127.0.0.1:8888
+    line: HTTP_PROXY=http://proxy:8888
     create: yes
 
 - name: Add https_proxy to environment
   ansible.builtin.lineinfile:
     path: /mnt/etc/environment
-    line: https_proxy=http://127.0.0.1:8888
+    line: https_proxy=http://proxy:8888
     create: yes
 
 - name: Add HTTPS_PROXY to environment
   ansible.builtin.lineinfile:
     path: /mnt/etc/environment
-    line: HTTPS_PROXY=http://127.0.0.1:8888
+    line: HTTPS_PROXY=http://proxy:8888
     create: yes
 
 - name: Add no_proxy to environment
@@ -219,9 +219,9 @@
     force: yes
     dest: /mnt/etc/systemd/system/proxy.env
     content: |
-      http_proxy=http://127.0.0.1:8888
-      https_proxy=http://127.0.0.1:8888
-      HTTP_PROXY=http://127.0.0.1:8888
-      HTTPS_PROXY=http://127.0.0.1:8888
+      http_proxy=http://proxy:8888
+      https_proxy=http://proxy:8888
+      HTTP_PROXY=http://proxy:8888
+      HTTPS_PROXY=http://proxy:8888
       no_proxy=localhost,127.0.0.1
       NO_PROXY=localhost,127.0.0.1

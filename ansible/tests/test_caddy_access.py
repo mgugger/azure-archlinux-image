@@ -38,25 +38,80 @@ class CaddyAccessTests(unittest.TestCase):
         self.assertIn('https://example.com {', internal)
         self.assertEqual(internal.count('tls internal'), 5)
         self.assertIn('skip_install_trust', public)
-        self.assertIn('https://:443 {\n    bind 192.0.2.10\n    respond 404', public)
+        self.assertIn(
+            'https://:443 {\n'
+            '    bind 192.0.2.10\n'
+            '    tls {\n'
+            '        protocols tls1.3\n'
+            '        curves x25519mlkem768 x25519\n'
+            '    }\n'
+            '    respond 404',
+            public,
+        )
         self.assertIn('http://:80 {\n    bind 192.0.2.10\n    respond 404', public)
         self.assertNotIn('8443', text)
+
+    def test_tls13_hybrid_pqc_curves_and_strong_keys_are_enforced_on_public_sites(self):
+        text = render('caddy', 'Caddyfile.j2')
+        public, internal = text.split('# Separate sockets', 1)
+        self.assertIn('key_type p384\n', public)
+        self.assertIn('strict_sni_host on\n', public)
+        self.assertIn('0rtt off\n', public)
+        self.assertEqual(public.count('protocols tls1.3'), 2)
+        self.assertEqual(public.count('curves x25519mlkem768 x25519'), 2)
+        self.assertNotIn('protocols tls1.3', internal)
+        self.assertEqual(internal.count('tls internal\n'), 5)
+        self.assertNotIn('key_type ed25519', text)
+        self.assertNotIn('tls1.2', text)
+        self.assertNotIn('rsa2048', text.lower())
+
+        rsa4096_caddy = render('caddy', 'Caddyfile.j2', caddy_public_key_type='rsa4096')
+        rsa_public, rsa_internal = rsa4096_caddy.split('# Separate sockets', 1)
+        self.assertIn('key_type rsa4096\n', rsa_public)
+        self.assertEqual(rsa_internal.count('tls internal\n'), 5)
+
+        netbird_site = render('netbird', 'netbird.Caddyfile.j2')
+        self.assertIn('protocols tls1.3\n', netbird_site)
+        self.assertIn('curves x25519mlkem768 x25519\n', netbird_site)
+        self.assertIn('key_type p384\n', netbird_site)
+        netbird_rsa4096 = render('netbird', 'netbird.Caddyfile.j2', netbird_tls_key_type='rsa4096')
+        self.assertIn('key_type rsa4096\n', netbird_rsa4096)
+
+        for role, template, extra in (
+            ('open-webui', 'open-webui.Caddyfile.j2', {}),
+            ('rclone-garage', 'gui.caddy.j2', {}),
+            ('host-maintenance', 'adguard-remote.caddy.j2', {
+                'host_maintenance_caddy_adguard_remote_uis': [
+                    {'hostname': 'dns1.example.com', 'upstream': '100.64.0.11:3001'},
+                ],
+                'host_maintenance_caddy_adguard_ui': {'username': 'admin', 'hash': '$2a$test'},
+            }),
+        ):
+            with self.subTest(role=role, template=template):
+                fragment = render(role, template, **extra)
+                self.assertIn('tls internal\n', fragment)
+                self.assertNotIn('key_type ed25519', fragment)
+        garage_fragment = (ROLES_DIR / 'garage/templates/garage.caddy.j2').read_text()
+        self.assertIn('tls internal\n', garage_fragment)
+        self.assertNotIn('key_type ed25519', garage_fragment)
 
     def test_jellyfin_artwork_block_is_read_only_and_scoped_to_its_host(self):
         text = render('caddy', 'Caddyfile.j2')
         media = text.split('https://media.example.com {', 1)[1].split(
             'import /etc/caddy/sites/internal/', 1)[0]
-        self.assertIn('method GET HEAD', media)
-        self.assertIn('(?i)(/images(/|$)|^/branding/splashscreen$)', media)
-        self.assertIn('respond "" 204', media)
+        self.assertIn('import /etc/caddy/snippets/jellyfin-no-artwork.caddy', media)
         self.assertIn('reverse_proxy 127.0.0.1:8096', media)
-        self.assertNotIn('jellyfinArtwork', text.split('https://media.example.com {', 1)[0])
-        self.assertNotIn('jellyfinArtwork', render('caddy', 'Caddyfile.j2',
-                                                  caddy_jellyfin_disable_artwork=False))
+        self.assertNotIn('jellyfin-no-artwork.caddy', text.split('https://media.example.com {', 1)[0])
+        snippet = (ROLES_DIR / 'caddy/files/jellyfin-no-artwork.caddy').read_text()
+        self.assertIn('method GET HEAD', snippet)
+        self.assertIn('(?i)(/images(/|$)|^/branding/splashscreen$)', snippet)
+        self.assertIn('respond "" 204', snippet)
+        self.assertNotIn('jellyfin-no-artwork.caddy', render('caddy', 'Caddyfile.j2',
+                                                             caddy_jellyfin_disable_artwork=False))
         custom = render('caddy', 'Caddyfile.j2', caddy_jellyfin_upstream='127.0.0.1:9009',
                         caddy_internal_sites=[{'domain': 'music.example.net',
                                                'upstream': '127.0.0.1:9009'}])
-        self.assertIn('jellyfinArtwork', custom)
+        self.assertIn('import /etc/caddy/snippets/jellyfin-no-artwork.caddy', custom)
 
     def test_shared_hostname_serves_vault_on_both_listeners_and_note_only_internally(self):
         text = render('caddy', 'Caddyfile.j2')
@@ -87,6 +142,12 @@ class CaddyAccessTests(unittest.TestCase):
         self.assertFalse(all(env.compile_expression(c)(values) for c in conditions))
         values['caddy_public_domain'] = 'public.example.net'
         self.assertTrue(all(env.compile_expression(c)(values) for c in conditions))
+        self.assertTrue(all(env.compile_expression(c)({**values, 'caddy_public_key_type': 'rsa4096'})
+                            for c in conditions))
+        self.assertFalse(all(env.compile_expression(c)({**values, 'caddy_public_key_type': 'rsa2048'})
+                             for c in conditions))
+        self.assertFalse(all(env.compile_expression(c)({**values, 'caddy_public_key_type': 'p256'})
+                             for c in conditions))
         values['caddy_internal_bind_addresses'] = values['caddy_public_bind_addresses']
         self.assertFalse(all(env.compile_expression(c)(values) for c in conditions))
 
@@ -95,7 +156,7 @@ class CaddyAccessTests(unittest.TestCase):
         from jinja2 import Environment
         text = render('caddy', 'Caddyfile.j2')
         env = Environment()
-        for role in ('vaultwarden', 'trilium-next-server'):
+        for role in ('vaultwarden', 'trilium-next-server', 'papra'):
             tasks = load_yaml(ROLES_DIR / role / 'tasks/main.yml')
             for task in tasks:
                 change = task.get('ansible.builtin.replace')
@@ -104,6 +165,14 @@ class CaddyAccessTests(unittest.TestCase):
                 pattern = env.from_string(change['regexp']).render(defaults(role))
                 replacement = env.from_string(change['replace']).render(defaults(role))
                 self.assertEqual(re.sub(pattern, replacement, text), text)
+        docs_private = render('caddy', 'Caddyfile.j2',
+                              caddy_internal_sites=[{'domain': 'docs.internal.example.net',
+                                                     'upstream': '127.0.0.1:1221'}])
+        self.assertIn('reverse_proxy 127.0.0.1:1221 {\n'
+                      '            transport http {\n'
+                      '                keepalive off\n'
+                      '            }\n'
+                      '        }', docs_private)
 
     def test_firewall_custom_addresses_and_interface_precede_accepts(self):
         text = render('networking-hardening', 'nftables.conf.j2',
@@ -129,6 +198,10 @@ class CaddyAccessTests(unittest.TestCase):
                   if 'ansible.builtin.import_role' in t]
         self.assertEqual({r['name'] for _, r in staged}, {'netbird', 'open-webui'})
         self.assertTrue(all(i < config_index and r['tasks_from'] == 'caddy' for i, r in staged))
+        snippet = next(t for t in tasks if t.get('ansible.builtin.copy', {}).get('src') ==
+                       'jellyfin-no-artwork.caddy')
+        self.assertEqual(snippet['ansible.builtin.copy']['dest'],
+                         '/etc/caddy/snippets/jellyfin-no-artwork.caddy')
 
     def test_nonlocal_binding_prevents_overlay_bootstrap_dependency(self):
         tasks = load_yaml(ROLES_DIR / 'networking-hardening/tasks/main.yml')

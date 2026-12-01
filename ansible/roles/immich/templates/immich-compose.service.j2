@@ -3,7 +3,9 @@ Description=Immich Podman Compose
 Wants=network-online.target
 After=network-online.target {{ immich_media_service }}
 Requires={{ immich_media_service }}
-RequiresMountsFor={{ immich_thumbs_location }}
+BindsTo={{ immich_media_service }}
+PartOf={{ immich_media_service }}
+RequiresMountsFor={{ immich_media_mount }} {{ immich_thumbs_location }}
 
 [Service]
 Type=oneshot
@@ -12,11 +14,17 @@ WorkingDirectory={{ immich_compose_dir }}
 Environment="PODMAN_COMPOSE_PROVIDER=/usr/bin/podman-compose"
 Environment="HTTP_PROXY={{ immich_host_proxy_url }}"
 Environment="HTTPS_PROXY={{ immich_host_proxy_url }}"
+ExecStartPre=/usr/bin/sh -c 'uptime_s=$(cut -d. -f1 /proc/uptime); if [ "${uptime_s:-999}" -lt 180 ]; then sleep {{ immich_boot_delay_sec }}; fi'
 ExecStartPre=/usr/bin/mountpoint -q {{ immich_media_mount }}
 ExecStartPre=/usr/bin/test -f {{ immich_thumbs_location }}/.immich
 ExecStart=/usr/bin/podman compose up -d
 ExecStop=/usr/bin/podman compose down
 TimeoutStartSec=0
+NoNewPrivileges=true
+CPUQuota=200%
+MemoryHigh=1536M
+MemoryMax=2304M
+OOMPolicy=stop
 
 [Install]
 WantedBy=multi-user.target

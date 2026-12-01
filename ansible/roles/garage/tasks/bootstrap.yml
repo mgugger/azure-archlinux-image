@@ -1,0 +1,35 @@
+---
+- name: Build Garage bootstrap peer list
+  ansible.builtin.set_fact:
+    garage_bootstrap_peers: "{{ groups['garage_nodes'] | reject('equalto', inventory_hostname) | sort | map('extract', hostvars, ['garage_node_id', 'stdout']) | list }}"
+
+- name: Configure all Garage bootstrap peers
+  ansible.builtin.template:
+    src: garage.toml.j2
+    dest: "{{ garage_config_file }}"
+    owner: root
+    group: garage
+    mode: '0640'
+  notify: Restart Garage
+
+- name: Apply Garage peer configuration
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for Garage RPC after applying peers
+  ansible.builtin.wait_for:
+    host: "{{ garage_node_address }}"
+    port: "{{ garage_rpc_port }}"
+    timeout: 120
+
+- name: Wait for every Garage node to discover the full mesh
+  ansible.builtin.command:
+    argv: "{{ garage_cli + ['json-api', 'GetClusterStatus'] }}"
+  register: garage_cluster_status
+  changed_when: false
+  retries: 30
+  delay: 4
+  until: >-
+    garage_cluster_status.rc == 0 and
+    (groups['garage_nodes'] | map('extract', hostvars, ['garage_node_id', 'stdout'])
+    | map('regex_replace', '@.*$', '') | list
+    | difference((garage_cluster_status.stdout | from_json).nodes | selectattr('isUp') | map(attribute='id') | list) | length == 0)

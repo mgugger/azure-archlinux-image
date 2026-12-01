@@ -1,0 +1,17 @@
+[Unit]
+Description=Papra on-demand HTTP proxy
+Requires=papra.service {{ papra_proxy_name }}.socket
+After=papra.service {{ papra_proxy_name }}.socket
+
+[Service]
+Type=notify
+# Queue the first connection until Papra finishes migrations and binds its HTTP server.
+ExecStartPre=/usr/bin/curl --noproxy 127.0.0.1 --fail --silent --show-error --output /dev/null --retry 120 --retry-all-errors --retry-delay 1 --retry-max-time 120 --connect-timeout 1 --max-time 3 http://127.0.0.1:{{ papra_backend_port }}{{ papra_healthcheck_path }}
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --exit-idle-time={{ papra_idle_timeout }} 127.0.0.1:{{ papra_backend_port }}
+TimeoutStartSec=150
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

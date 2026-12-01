@@ -4,9 +4,13 @@ netbird_packages:
   - netbird-server
   - netbird-dashboard
 netbird_aur_builder_user: "{{ yay_bin_aur_builder_user | default('aurbuilder') }}"
-netbird_proxy_url: http://127.0.0.1:8888
+netbird_proxy_url: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
 netbird_user: netbird
 netbird_group: netbird
+netbird_server_cpu_quota: 100%
+netbird_server_memory_high: 160M
+netbird_server_memory_max: 256M
+netbird_server_go_memory_limit: 96MiB
 netbird_config_dir: /etc/netbird-server
 netbird_data_dir: /var/lib/netbird
 netbird_dashboard_dir: /var/lib/netbird-dashboard
@@ -22,6 +26,7 @@ netbird_secrets_file: "{{ netbird_config_dir }}/secrets.yml"
 netbird_allow_unconfigured: false
 netbird_caddyfile: /etc/caddy/Caddyfile
 netbird_caddy_site_file: /etc/caddy/sites/public/netbird.caddy
+netbird_tls_key_type: "{{ caddy_public_key_type | default('p384') }}"
 # Global stream timeouts are owned by caddy_netbird_idle_timeout.
 netbird_restic_files_path: /etc/restic/root.files
 netbird_proxy_domains:

@@ -1,0 +1,7 @@
+---
+- import_playbook: local.yml
+- import_playbook: oracle-edges.yml
+- import_playbook: tinyproxy-server.yml
+- import_playbook: garage.yml
+- import_playbook: rclone-garage.yml
+- import_playbook: backups.yml

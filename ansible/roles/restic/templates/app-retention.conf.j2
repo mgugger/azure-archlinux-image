@@ -1,0 +1,8 @@
+[Service]
+ExecStart=
+ExecStart=/usr/bin/restic --retry-lock {{ restic_retry_lock }} forget --prune \
+{% for period, count in restic_backup_jobs[item.job].keep.items() %}
+  --keep-{{ period }} {{ count }}{% if not loop.last %} \
+{% endif %}
+{% endfor %}
+{{ '' }}

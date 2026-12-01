@@ -1,0 +1,19 @@
+[Unit]
+Description=Restic retention and pruning for Garage
+After=network-online.target garage.service
+
+[Service]
+Type=oneshot
+User={{ restic_user }}
+EnvironmentFile=-{{ restic_proxy_env_file }}
+EnvironmentFile={{ restic_config_dir }}/garage.env
+ExecStart=/usr/bin/restic --retry-lock {{ restic_retry_lock }} forget --prune --keep-hourly 24 --keep-daily 7 --keep-weekly 4 --keep-monthly 4
+AmbientCapabilities=CAP_DAC_READ_SEARCH
+Environment=GOMEMLIMIT={{ restic_go_memory_limit }}
+Environment=GOGC=50
+Environment=GOMAXPROCS=1
+CPUQuota={{ restic_cpu_quota }}
+MemoryHigh={{ restic_memory_high }}
+MemoryMax={{ restic_memory_max }}
+Nice=19
+IOSchedulingClass=idle

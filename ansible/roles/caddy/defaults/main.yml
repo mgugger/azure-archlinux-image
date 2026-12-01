@@ -26,8 +26,6 @@ caddy_internal_sites:
         strip_prefix: /note
         upstream: 127.0.0.1:8080
         socket_activation: true
-      - path: /audiobookshelf/*
-        upstream: 127.0.0.1:13378
       - path: /admin/*
         upstream: 127.0.0.1:9090
       # Include admin assets/API paths as well as the admin page itself.
@@ -40,6 +38,7 @@ caddy_internal_sites:
     upstream: 127.0.0.1:2283
   - domain: docs.example.com
     upstream: 127.0.0.1:1221
+    socket_activation: true
   - domain: aigw.example.com
     upstream: 127.0.0.1:8086
   - domain: media.example.com
@@ -50,6 +49,8 @@ caddy_netbird_idle_timeout: 24h
 # Arch's caddy unit sets XDG_DATA_HOME=/var/lib.
 caddy_internal_ca_root: /var/lib/caddy/pki/authorities/local/root.crt
 caddy_acme_email: admin@example.com
+# Let's Encrypt ACME leaf key type: p384 or rsa4096 (rsa2048 and p256 rejected).
+caddy_public_key_type: p384
 caddy_restic_root_files_path: /etc/restic/root.files
 caddy_backup_paths:
   - /etc/caddy

@@ -5,10 +5,10 @@
     state: present
     update_cache: false
   environment:
-    http_proxy: "http://127.0.0.1:8888"
-    https_proxy: "http://127.0.0.1:8888"
-    HTTP_PROXY: "http://127.0.0.1:8888"
-    HTTPS_PROXY: "http://127.0.0.1:8888"
+    http_proxy: "{{ grafana_alloy_proxy_url }}"
+    https_proxy: "{{ grafana_alloy_proxy_url }}"
+    HTTP_PROXY: "{{ grafana_alloy_proxy_url }}"
+    HTTPS_PROXY: "{{ grafana_alloy_proxy_url }}"
 
 - name: Detect grafana alloy systemd unit name
   ansible.builtin.command:
@@ -240,6 +240,10 @@
     mode: '0644'
   when: grafana_alloy_should_manage_config
   notify: Restart grafana alloy
+
+- name: Reload systemd before starting grafana alloy
+  ansible.builtin.systemd:
+    daemon_reload: true
 
 - name: Enable and start grafana alloy
   ansible.builtin.systemd:

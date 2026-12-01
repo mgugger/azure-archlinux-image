@@ -2,7 +2,14 @@
 rclone_onedrive_config_path: /var/lib/rclone/.config/rclone/rclone.conf
 # Only used to seed a missing config. OAuth token refreshes must survive reruns.
 rclone_onedrive_config_content: ""
-rclone_onedrive_proxy_url: http://127.0.0.1:8888
+rclone_onedrive_proxy_url: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+rclone_onedrive_netbird_service: netbird@client.service
+rclone_onedrive_boot_delay_sec: 5
+rclone_onedrive_proxy_dns_wait_sec: 30
+rclone_onedrive_cpu_quota: 75%
+rclone_onedrive_memory_high: 256M
+rclone_onedrive_memory_max: 384M
+rclone_onedrive_go_memory_limit: 192MiB
 rclone_onedrive_cache_dir: /mnt/arch-var/rclone-cache-onedrive
 rclone_onedrive_restic_files_path: /etc/restic/root.files
 rclone_onedrive_mounts:
@@ -17,8 +24,10 @@ rclone_onedrive_mounts:
       - --checkers=4
       - --vfs-write-back=5s
       - --vfs-cache-mode=full
-      - --vfs-cache-max-size=2G
-      - --vfs-cache-max-age=6h
+      - --vfs-cache-max-size=768M
+      - --vfs-cache-min-free-space=512M
+      - --vfs-cache-poll-interval=10s
+      - --vfs-cache-max-age=1h
       - --vfs-read-chunk-size=8M
       - --vfs-read-chunk-size-limit=32M
       - --vfs-read-ahead=0
@@ -26,6 +35,10 @@ rclone_onedrive_mounts:
   - name: media
     remote: "onedrive_media_crypt:"
     path: /mnt/media
+    boot_delay_sec: 8
+    memory_high: 384M
+    memory_max: 640M
+    go_memory_limit: 320MiB
     options:
       - --transfers=2
       - --checkers=4
@@ -33,8 +46,10 @@ rclone_onedrive_mounts:
       - --vfs-read-ahead=0
       - --dir-cache-time=24h
       - --poll-interval=24h
-      - --vfs-cache-mode=full
-      - --vfs-cache-max-size=1.4G
+      - --vfs-cache-mode=writes
+      - --vfs-cache-max-size=1G
+      - --vfs-cache-min-free-space=512M
+      - --vfs-cache-poll-interval=10s
       - --vfs-cache-max-age=1h
       - --vfs-read-chunk-size=8M
       - --vfs-read-chunk-size-limit=32M

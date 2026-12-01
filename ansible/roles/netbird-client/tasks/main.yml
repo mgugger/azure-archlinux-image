@@ -5,12 +5,11 @@
       - netbird_client_wireguard_port | string is match('^[0-9]+$')
       - netbird_client_wireguard_port | int > 1024
       - netbird_client_wireguard_port | int < 65536
-      - netbird_client_wireguard_port | int != 51820
       - netbird_client_wan_interface is match('^[a-zA-Z0-9_.-]+$')
       - netbird_client_interface is match('^[a-zA-Z0-9_.-]+$')
       - netbird_client_user is match('^[a-z_][a-z0-9_-]*$')
       - netbird_client_user != 'root'
-    fail_msg: "Use a valid fixed unprivileged NetBird port distinct from wg0/51820 and safe interface names."
+    fail_msg: "Use a valid fixed unprivileged NetBird port and safe interface names."
 
 - name: Check NetBird client prerequisites
   ansible.builtin.stat:
@@ -113,8 +112,8 @@
     path: /etc/polkit-1/rules.d
     state: directory
     owner: root
-    group: root
-    mode: '0755'
+    group: polkitd
+    mode: '0750'
 
 - name: Permit only the client service account to update link DNS
   ansible.builtin.template:

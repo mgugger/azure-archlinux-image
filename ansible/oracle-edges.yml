@@ -1,0 +1,22 @@
+---
+- name: Manage Oracle Linux edge routers
+  hosts: oracle_edges
+  become: true
+  roles:
+    - role: oracle-edge
+      when: not (inventory_roles_managed | default(false) | bool) or 'role_oracle_edge' in group_names
+  tasks:
+    - name: Configure AdGuard Home on Oracle Linux
+      ansible.builtin.include_role:
+        name: adguardhome
+        tasks_from: oracle.yml
+      when: not (inventory_roles_managed | default(false) | bool) or 'role_adguardhome_oracle' in group_names
+      vars:
+        adguardhome_manage_netbird: false
+        adguardhome_publish_ui: false
+        adguardhome_proxy_url: ""
+        adguardhome_http_bind_host: "{{ adguardhome_netbird_ip }}"
+        adguardhome_caddy_netbird_ip: "{{ private_deployment.hub_ip }}"
+        adguardhome_go_memory_limit: 128MiB
+        adguardhome_container_memory_high: 192M
+        adguardhome_container_memory_max: 256M

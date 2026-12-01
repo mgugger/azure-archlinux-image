@@ -5,10 +5,10 @@
     state: present
     update_cache: false
   environment:
-    http_proxy: "http://127.0.0.1:8888"
-    https_proxy: "http://127.0.0.1:8888"
-    HTTP_PROXY: "http://127.0.0.1:8888"
-    HTTPS_PROXY: "http://127.0.0.1:8888"
+    http_proxy: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    https_proxy: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    HTTP_PROXY: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    HTTPS_PROXY: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
 
 - name: Ensure media path exists and is accessible to jellyfin
   ansible.builtin.stat:
@@ -28,6 +28,7 @@
   register: jellyfin_media_fstype
   changed_when: false
   failed_when: false
+  check_mode: false
 
 - name: Ensure media path permissions on non-FUSE filesystems
   ansible.builtin.file:
@@ -44,20 +45,6 @@
     group: "{{ jellyfin_group }}"
     mode: '0750'
   loop: "{{ jellyfin_managed_paths }}"
-
-- name: Check whether restic root files list exists for jellyfin registration
-  ansible.builtin.stat:
-    path: "{{ jellyfin_restic_root_files_path }}"
-  register: jellyfin_restic_root_files_stat
-
-- name: Register jellyfin backup paths in restic root files list
-  ansible.builtin.lineinfile:
-    path: "{{ jellyfin_restic_root_files_path }}"
-    line: "{{ item }}"
-    state: present
-    insertafter: EOF
-  loop: "{{ jellyfin_backup_paths }}"
-  when: jellyfin_restic_root_files_stat.stat.exists
 
 - name: Fix ownership on restored jellyfin data tree
   ansible.builtin.file:

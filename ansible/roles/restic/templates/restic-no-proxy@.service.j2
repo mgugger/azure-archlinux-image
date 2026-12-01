@@ -9,6 +9,14 @@ User={{ restic_user }}
 ExecStart=/usr/bin/restic --retry-lock {{ restic_retry_lock }} backup --files-from {{ restic_config_dir }}/%I.files --exclude-file {{ restic_config_dir }}/%I.exclude
 EnvironmentFile={{ restic_config_dir }}/%I.env
 AmbientCapabilities=CAP_DAC_READ_SEARCH
+Environment=GOMEMLIMIT={{ restic_go_memory_limit }}
+Environment=GOGC=50
+Environment=GOMAXPROCS=1
+CPUQuota={{ restic_cpu_quota }}
+MemoryHigh={{ restic_memory_high }}
+MemoryMax={{ restic_memory_max }}
+Nice=19
+IOSchedulingClass=idle
 
 [Install]
 WantedBy=multi-user.target

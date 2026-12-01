@@ -1,0 +1,12 @@
+[Unit]
+Description=Staggered nightly Oracle edge update
+
+[Timer]
+OnCalendar={{ oracle_edge_update_on_calendar }}
+RandomizedDelaySec={{ oracle_edge_update_randomized_delay }}
+Persistent=true
+AccuracySec=1min
+Unit=oracle-edge-update.service
+
+[Install]
+WantedBy=timers.target

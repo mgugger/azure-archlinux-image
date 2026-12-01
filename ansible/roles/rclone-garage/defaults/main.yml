@@ -1,0 +1,21 @@
+---
+rclone_garage_domain: "{{ (private_deployment | default({})).rclone_garage_domain | default('') }}"
+rclone_garage_bind_address: "{{ (private_deployment | default({})).hub_ip | default('') }}"
+rclone_garage_gui_user: rclone
+rclone_garage_gui_password: ""
+rclone_garage_gui_port: 5580
+rclone_garage_gui_api_port: 5581
+rclone_garage_state_dir: /var/lib/rclone/garage
+rclone_garage_restic_files_path: /etc/restic/root.files
+rclone_garage_onedrive_backup_path: /mnt/onedrive/Restic
+rclone_garage_media_services: []
+rclone_garage_mounts:
+  - name: garage
+    bucket: rclone-garage
+    path: /mnt/garage
+    encrypted: true
+  - name: garage-backup
+    bucket: rclone-garage-backup
+    path: /mnt/garage-backup
+    encrypted: false
+    read_only: true

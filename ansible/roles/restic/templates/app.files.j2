@@ -1,0 +1,5 @@
+# {{ item.key }} -- routing is configured in restic_backup_jobs.
+# Destinations:{% for name, job in restic_backup_jobs.items() if item.key in job.apps %} {{ name }}{% else %} none (reference only){% endfor %}{{ '' }}
+{% for path in item.value.paths %}
+{{ path }}
+{% endfor %}

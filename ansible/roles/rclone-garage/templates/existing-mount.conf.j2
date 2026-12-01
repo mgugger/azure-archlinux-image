@@ -1,0 +1,8 @@
+[Unit]
+Wants=rclone-gui.service{% if item == 'media' %}{% for service in rclone_garage_media_services %} {{ service }}{% endfor %}{% endif %}{{ '' }}
+
+[Service]
+Environment=RCLONE_UID={{ rclone_garage_gui_uid }}
+Environment=RCLONE_GID={{ ansible_facts.getent_group['rclone-media'][1] if item == 'media' else rclone_garage_gui_gid }}
+Environment=RCLONE_UMASK=007
+Environment=RCLONE_DEFAULT_PERMISSIONS=true

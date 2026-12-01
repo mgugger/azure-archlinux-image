@@ -1,0 +1,18 @@
+#!/bin/bash
+set -euo pipefail
+
+exec 9>/run/lock/oracle-edge-update.lock
+if ! flock --nonblock 9; then
+    logger -t oracle-edge-update "Another update is already running; exiting."
+    exit 0
+fi
+
+logger -t oracle-edge-update "Starting DNF upgrade."
+/usr/bin/dnf --refresh --assumeyes upgrade
+
+if /usr/bin/needs-restarting --reboothint >/dev/null; then
+    logger -t oracle-edge-update "Upgrade complete; no reboot required."
+else
+    logger -t oracle-edge-update "Upgrade complete; reboot required. Rebooting now."
+    /usr/bin/systemctl --no-block reboot
+fi

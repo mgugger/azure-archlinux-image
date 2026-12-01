@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly Open WebUI UV cache pruning
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+RandomizedDelaySec=2h
+
+[Install]
+WantedBy=timers.target

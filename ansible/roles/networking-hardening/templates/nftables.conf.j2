@@ -5,8 +5,6 @@
 destroy table inet filter
 
 define IF_WAN = {{ wan_interface }}
-define IF_WG  = {{ wireguard_interface }}
-
 define AZURE_IMDS        = 169.254.169.254
 define AZURE_WIRESERVER  = 168.63.129.16
 
@@ -20,6 +18,9 @@ table inet filter {
     # Local services reach this VM's overlay addresses through lo, not wt0.
     # Keep this before the guard without permitting traffic from other NICs.
     iifname "lo" accept
+
+    # Papra's default Podman bridge may reach only the host proxy.
+    iifname "podman0" ip saddr 10.88.0.0/16 ip daddr 10.88.0.1 tcp dport {{ tinyproxy_port }} accept
 
     # Keep the proxy off WAN and other NICs, even if a service adds broad accepts.
     iifname != { {{ (['lo', 'podman1'] + tinyproxy_netbird_interfaces) | unique | map('to_json') | join(', ') }} } tcp dport {{ tinyproxy_port }} drop comment "ansible-tinyproxy-ingress"
@@ -57,8 +58,6 @@ table inet filter {
     tcp dport { 80, 443 } accept
     udp dport 443 accept
 
-    # WireGuard
-    udp dport 51820 accept
 {% for port in networking_hardening_extra_udp_ports %}
     udp dport {{ port }} accept
 {% endfor %}
@@ -79,18 +78,18 @@ table inet filter {
 
     oif lo accept
 
-    # Allow responses and server-originated traffic to VPN clients over wg0.
-    oifname $IF_WG accept
-
     ip  protocol icmp   accept
     ip6 nexthdr  icmpv6 accept
 
-    # tinyproxy – the sole egress path for package manager traffic (IPv4 + IPv6)
-    meta skuid "tinyproxy" tcp dport { 80, 443 } accept
+    # tinyproxy – the sole egress path for package manager traffic (HTTPS only, IPv4 + IPv6)
+    meta skuid "tinyproxy" tcp dport 443 accept
 
-    # Service users (caddy, vaultwarden, grafana-alloy, etc.) reach tinyproxy on localhost
+    # Service users reach the DNS-named proxy locally or over the NetBird overlay.
     meta skuid != 0 ip daddr 127.0.0.1 tcp dport 8888 accept
     meta skuid != 0 ip6 daddr ::1 tcp dport 8888 accept
+{% for interface in tinyproxy_netbird_interfaces %}
+    oifname {{ interface | to_json }} ip daddr 100.64.0.0/10 tcp dport {{ tinyproxy_port }} accept
+{% endfor %}
 
     # systemd-resolved – DNS (UDP + TCP) and DNS-over-TLS (port 853)
     meta skuid "systemd-resolve" udp dport  53  accept
@@ -98,9 +97,6 @@ table inet filter {
 
     # systemd-timesyncd – NTP
     meta skuid "systemd-timesync" udp dport 123 accept
-
-    # WireGuard transport packets leaving via WAN (reply path uses sport 51820).
-    oifname $IF_WAN meta skuid 0 udp sport 51820 accept
 
     # In output chain: host-side Podman DNS replies to containers
     oifname "podman1" ip saddr 10.89.0.1 ip daddr 10.89.0.0/24 udp sport 53 accept

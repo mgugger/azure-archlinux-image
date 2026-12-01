@@ -1,0 +1,9 @@
+[Unit]
+Description=Papra on-demand HTTP listener
+
+[Socket]
+ListenStream=127.0.0.1:{{ papra_port }}
+NoDelay=true
+
+[Install]
+WantedBy=sockets.target

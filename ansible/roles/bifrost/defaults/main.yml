@@ -1,8 +1,12 @@
 ---
-bifrost_image: docker.io/maximhq/bifrost:v2.3.1
+bifrost_image: docker.io/maximhq/bifrost:v2.5.1
 bifrost_port: 8086
 bifrost_data_dir: /var/lib/bifrost
-bifrost_proxy_url: http://127.0.0.1:8888
+bifrost_cpu_quota: 100%
+bifrost_memory_high: 384M
+bifrost_memory_max: 768M
+bifrost_go_memory_limit: 256MiB
+bifrost_proxy_url: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
 bifrost_restic_files_path: /etc/restic/root.files
 bifrost_proxy_domains:
   - registry-1.docker.io

@@ -1,0 +1,655 @@
+---
+- name: Validate Oracle edge update schedule
+  ansible.builtin.assert:
+    that:
+      - oracle_edge_update_on_calendar | length > 0
+      - oracle_edge_update_randomized_delay is match('^[1-9][0-9]*(s|min|h)$')
+      - ansible_facts['os_family'] == 'RedHat'
+    fail_msg: This role targets Oracle/Red Hat edge VMs and requires a valid nightly timer.
+
+- name: Expose only NetBird WireGuard on the public firewall zone
+  ansible.posix.firewalld:
+    zone: public
+    port: "{{ oracle_edge_public_wireguard_port }}"
+    permanent: true
+    immediate: true
+    state: enabled
+
+- name: Remove public SSH exposure from the public firewall zone
+  ansible.posix.firewalld:
+    zone: public
+    service: ssh
+    permanent: true
+    immediate: true
+    state: disabled
+
+- name: Rescan the OCI boot volume
+  ansible.builtin.shell: |
+    set -euo pipefail
+    dd iflag=direct if={{ oracle_edge_boot_device | quote }} of=/dev/null count=1 status=none
+    block_device="$(readlink {{ oracle_edge_boot_device | quote }} | cut -d/ -f 2)"
+    echo 1 > /sys/class/block/"$block_device"/device/rescan
+  args:
+    executable: /bin/bash
+  changed_when: false
+
+- name: Grow the OCI boot partition when capacity was added
+  ansible.builtin.command:
+    argv: [/usr/bin/growpart, "{{ oracle_edge_boot_partition | regex_replace('[0-9]+$', '') }}", "{{ oracle_edge_boot_partition | regex_search('[0-9]+$') }}"]
+  register: oracle_edge_boot_partition_growth
+  changed_when: oracle_edge_boot_partition_growth.rc == 0
+  failed_when: oracle_edge_boot_partition_growth.rc not in [0, 1]
+
+- name: Refresh LVM physical volume size
+  ansible.builtin.command:
+    argv: [/usr/sbin/pvresize, "{{ oracle_edge_boot_partition }}"]
+  register: oracle_edge_pvresize
+  changed_when: false
+
+- name: Stop and disable OCI enhanced diagnostics
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+  loop: "{{ oracle_edge_diagnostic_units }}"
+  failed_when: false
+  when: oracle_edge_reclaim_oled | bool
+
+- name: Remove OCI diagnostic packages
+  ansible.builtin.dnf:
+    name: "{{ oracle_edge_diagnostic_packages }}"
+    state: absent
+    disablerepo: NetBird
+  when: oracle_edge_reclaim_oled | bool
+
+- name: Clear removed diagnostic unit failure states
+  ansible.builtin.command:
+    argv: [/usr/bin/systemctl, reset-failed, "{{ item }}"]
+  loop:
+    - kdump.service
+    - mcelog.service
+    - oci-kloglevel-update.service
+  changed_when: false
+  failed_when: false
+  when: oracle_edge_reclaim_oled | bool
+
+- name: Remove OLED filesystem and fstab entry
+  ansible.posix.mount:
+    path: "{{ oracle_edge_oled_mount }}"
+    state: absent
+  when: oracle_edge_reclaim_oled | bool
+
+- name: Check OLED logical volume
+  ansible.builtin.stat:
+    path: "{{ oracle_edge_oled_lv }}"
+  register: oracle_edge_oled_lv_stat
+  when: oracle_edge_reclaim_oled | bool
+
+- name: Remove OLED logical volume
+  ansible.builtin.command:
+    argv: [/usr/sbin/lvremove, --yes, "{{ oracle_edge_oled_lv }}"]
+  when:
+    - oracle_edge_reclaim_oled | bool
+    - oracle_edge_oled_lv_stat.stat.exists
+
+- name: Check installed kernels for crash reservation
+  ansible.builtin.command:
+    argv: [/usr/sbin/grubby, --info=ALL]
+  register: oracle_edge_grubby_info
+  changed_when: false
+  when: oracle_edge_reclaim_oled | bool
+
+- name: Remove crash-kernel reservation from installed kernels
+  ansible.builtin.command:
+    argv: [/usr/sbin/grubby, --update-kernel=ALL, --remove-args=crashkernel]
+  register: oracle_edge_remove_crashkernel
+  changed_when: oracle_edge_remove_crashkernel.rc == 0
+  when:
+    - oracle_edge_reclaim_oled | bool
+    - "'crashkernel=' in oracle_edge_grubby_info.stdout"
+
+- name: Remove crash-kernel reservation from future kernel configuration
+  ansible.builtin.replace:
+    path: /etc/default/grub
+    regexp: '(\s+)crashkernel=[^"\s]+'
+    replace: ''
+  when: oracle_edge_reclaim_oled | bool
+
+- name: Disable unused OCI base services
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+  loop: "{{ oracle_edge_unused_units }}"
+  failed_when: false
+
+- name: Remove unused OCI base packages
+  ansible.builtin.dnf:
+    name: "{{ oracle_edge_unused_packages }}"
+    state: absent
+    disablerepo: NetBird
+
+- name: Create disk-backed emergency swapfiles
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/fallocate
+      - --length
+      - "{{ item.size }}"
+      - "{{ item.path }}"
+  loop: "{{ oracle_edge_disk_swapfiles }}"
+  register: oracle_edge_swapfile_create
+  args:
+    creates: "{{ item.path }}"
+  changed_when: oracle_edge_swapfile_create.rc == 0
+
+- name: Secure disk swapfiles
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    owner: root
+    group: root
+    mode: '0600'
+  loop: "{{ oracle_edge_disk_swapfiles }}"
+
+- name: Inspect disk swapfile signatures
+  ansible.builtin.command:
+    argv: [/usr/sbin/blkid, --probe, --match-tag, TYPE, --output, value, "{{ item.path }}"]
+  loop: "{{ oracle_edge_disk_swapfiles }}"
+  register: oracle_edge_swapfile_signature
+  changed_when: false
+  failed_when: false
+
+- name: Initialize disk swapfiles
+  ansible.builtin.command:
+    argv: [/usr/sbin/mkswap, "{{ item.item.path }}"]
+  loop: "{{ oracle_edge_swapfile_signature.results }}"
+  register: oracle_edge_mkswap
+  when: item.rc != 0 or item.stdout != 'swap'
+  changed_when: true
+
+- name: Persist disk swapfiles
+  ansible.posix.mount:
+    path: none
+    src: "{{ item.path }}"
+    fstype: swap
+    opts: "sw,pri={{ item.priority }}"
+    state: present
+  loop: "{{ oracle_edge_disk_swapfiles }}"
+
+- name: Read active swap devices
+  ansible.builtin.command:
+    argv: [/usr/sbin/swapon, --show=NAME, --noheadings]
+  register: oracle_edge_active_swaps
+  changed_when: false
+
+- name: Activate disk swapfiles
+  ansible.builtin.command:
+    argv: [/usr/sbin/swapon, "--priority", "{{ item.priority }}", "{{ item.path }}"]
+  loop: "{{ oracle_edge_disk_swapfiles }}"
+  register: oracle_edge_swapon
+  when: item.path not in oracle_edge_active_swaps.stdout_lines
+  changed_when: oracle_edge_swapon.rc == 0
+
+- name: Increase zram capacity to one RAM equivalent
+  ansible.builtin.copy:
+    dest: /etc/systemd/zram-generator.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      [zram0]
+      zram-size = {{ oracle_edge_zram_size }}
+      swap-priority = 100
+
+- name: Prefer RAM and zram over slow disk swap
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/80-oracle-edge-memory.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      vm.swappiness={{ oracle_edge_vm_swappiness }}
+  register: oracle_edge_swappiness
+
+- name: Apply Oracle edge memory settings
+  ansible.builtin.command:
+    argv: [/usr/sbin/sysctl, --load, /etc/sysctl.d/80-oracle-edge-memory.conf]
+  when: oracle_edge_swappiness.changed
+  changed_when: true
+
+- name: Read free space in the root volume group
+  ansible.builtin.command:
+    argv: [/usr/sbin/vgs, --noheadings, --units, b, --nosuffix, --options, vg_free, "{{ oracle_edge_boot_vg }}"]
+  register: oracle_edge_vg_free
+  changed_when: false
+
+- name: Extend root LV and XFS into newly available capacity
+  ansible.builtin.command:
+    argv: [/usr/sbin/lvextend, --extents, +100%FREE, --resizefs, "{{ oracle_edge_root_lv }}"]
+  when: oracle_edge_vg_free.stdout | trim | float > 0
+  register: oracle_edge_root_growth
+  changed_when: oracle_edge_root_growth.rc == 0
+
+- name: Comment out legacy RSA and ECDSA HostKey directives in sshd_config
+  tags: [ssh]
+  ansible.builtin.replace:
+    path: /etc/ssh/sshd_config
+    regexp: '^\s*(HostKey\s+/etc/ssh/ssh_host_(?:rsa|ecdsa)_key\b.*)$'
+    replace: '# \1'
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Reload Oracle edge sshd
+
+- name: Mask legacy RSA and ECDSA SSH host key generators
+  tags: [ssh]
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    masked: true
+    enabled: false
+  loop:
+    - sshd-keygen@rsa.service
+    - sshd-keygen@ecdsa.service
+
+- name: Remove legacy RSA and ECDSA SSH host keys
+  tags: [ssh]
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/ssh/ssh_host_rsa_key
+    - /etc/ssh/ssh_host_rsa_key.pub
+    - /etc/ssh/ssh_host_ecdsa_key
+    - /etc/ssh/ssh_host_ecdsa_key.pub
+  notify: Reload Oracle edge sshd
+
+- name: Enforce post-quantum key exchange and Ed25519-only SSH server policy
+  tags: [ssh]
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/10-post-quantum-kex.conf
+    owner: root
+    group: root
+    mode: '0600'
+    validate: /usr/sbin/sshd -t -f %s
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+      PermitEmptyPasswords no
+      HostbasedAuthentication no
+      HostKey /etc/ssh/ssh_host_ed25519_key
+      Ciphers {{ oracle_edge_ssh_ciphers | join(',') }}
+      MACs {{ oracle_edge_ssh_macs | join(',') }}
+      KexAlgorithms {{ oracle_edge_ssh_kex_algorithms | join(',') }}
+      HostKeyAlgorithms {{ oracle_edge_ssh_host_key_algorithms | join(',') }}
+      PubkeyAcceptedAlgorithms {{ oracle_edge_ssh_pubkey_accepted_algorithms | join(',') }}
+      CASignatureAlgorithms {{ oracle_edge_ssh_ca_signature_algorithms | join(',') }}
+  notify: Reload Oracle edge sshd
+
+- name: Enforce post-quantum key exchange and Ed25519-only SSH client policy
+  tags: [ssh]
+  ansible.builtin.copy:
+    dest: /etc/ssh/ssh_config.d/10-ssh-hardening.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      Host *
+          Ciphers {{ oracle_edge_ssh_ciphers | join(',') }}
+          MACs {{ oracle_edge_ssh_macs | join(',') }}
+          KexAlgorithms {{ oracle_edge_ssh_kex_algorithms | join(',') }}
+          HostKeyAlgorithms {{ oracle_edge_ssh_host_key_algorithms | join(',') }}
+          PubkeyAcceptedAlgorithms {{ oracle_edge_ssh_pubkey_accepted_algorithms | join(',') }}
+          CASignatureAlgorithms {{ oracle_edge_ssh_ca_signature_algorithms | join(',') }}
+
+- name: Validate console and sudo TOTP settings
+  tags: [console-auth]
+  ansible.builtin.assert:
+    that:
+      - oracle_edge_console_user is match('^[a-z_][a-z0-9_-]{0,31}$')
+      - oracle_edge_console_password | length >= 10
+      - oracle_edge_totp_base32 is match('^[A-Z2-7]+=*$')
+    fail_msg: Supply a console password of at least 12 characters and a base32 TOTP secret.
+  when: oracle_edge_console_2fa_enabled | bool
+  no_log: true
+
+- name: Install local OATH PAM support from Oracle EPEL
+  tags: [console-auth]
+  ansible.builtin.dnf:
+    name: pam_oath
+    state: present
+    enablerepo: ol9_developer_EPEL
+    disablerepo: NetBird
+  when: oracle_edge_console_2fa_enabled | bool
+
+- name: Create the serial console and sudo account
+  tags: [console-auth]
+  ansible.builtin.user:
+    name: "{{ oracle_edge_console_user }}"
+    groups: wheel
+    append: true
+    shell: /bin/bash
+    create_home: true
+    state: present
+  when: oracle_edge_console_2fa_enabled | bool
+
+- name: Give the console user the existing cloud-init SSH public key
+  tags: [console-auth]
+  ansible.builtin.copy:
+    src: /home/opc/.ssh/authorized_keys
+    dest: /home/{{ oracle_edge_console_user }}/.ssh/authorized_keys
+    remote_src: true
+    owner: "{{ oracle_edge_console_user }}"
+    group: "{{ oracle_edge_console_user }}"
+    mode: '0600'
+    force: false
+  failed_when: false
+  when: oracle_edge_console_2fa_enabled | bool
+
+- name: Set the console and sudo password hash
+  tags: [console-auth]
+  ansible.builtin.shell: |
+    password_hash="$(printf '%s\n' {{ oracle_edge_console_password | quote }} | /usr/bin/openssl passwd -6 -stdin)"
+    /usr/sbin/usermod --password "$password_hash" {{ oracle_edge_console_user | quote }}
+  args:
+    executable: /bin/bash
+  when: oracle_edge_console_2fa_enabled | bool
+  no_log: true
+
+- name: Convert base32 TOTP secret for pam_oath
+  tags: [console-auth]
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - "import base64,sys; value=sys.stdin.read().strip(); print(base64.b32decode(value + '=' * ((8 - len(value) % 8) % 8)).hex())"
+    stdin: "{{ oracle_edge_totp_base32 }}"
+  register: oracle_edge_totp_hex
+  changed_when: false
+  when: oracle_edge_console_2fa_enabled | bool
+  no_log: true
+
+- name: Install local TOTP user secret
+  tags: [console-auth]
+  ansible.builtin.copy:
+    dest: /etc/security/users.oath
+    owner: root
+    group: root
+    mode: '0600'
+    content: |
+      HOTP/T30/6 {{ oracle_edge_console_user }} - {{ oracle_edge_totp_hex.stdout }}
+  when: oracle_edge_console_2fa_enabled | bool
+  no_log: true
+
+- name: Keep SSH sudo password-only
+  tags: [console-auth]
+  ansible.builtin.lineinfile:
+    path: /etc/pam.d/sudo
+    regexp: '^auth[ \t]+(?:required|requisite)[ \t]+pam_oath[.]so'
+    state: absent
+  when: oracle_edge_console_2fa_enabled | bool
+
+- name: Require TOTP after password for console login
+  tags: [console-auth]
+  ansible.builtin.lineinfile:
+    path: /etc/pam.d/login
+    regexp: '^auth[ \t]+requisite[ \t]+pam_oath[.]so'
+    line: auth requisite pam_oath.so usersfile=/etc/security/users.oath window=3 digits=6
+    insertafter: '^auth[ \t]+substack[ \t]+system-auth$'
+  when: oracle_edge_console_2fa_enabled | bool
+
+- name: Keep console recovery account SSH key-only
+  tags: [console-auth]
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/60-console-2fa-user.conf
+    owner: root
+    group: root
+    mode: '0600'
+    validate: /usr/sbin/sshd -t -f %s
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+  when: oracle_edge_console_2fa_enabled | bool
+  notify: Reload Oracle edge sshd
+
+- name: Remove legacy OCI cloud user sudo grant
+  ansible.builtin.lineinfile:
+    path: /etc/sudoers.d/90-cloud-init-users
+    regexp: "^{{ oracle_edge_legacy_cloud_user | regex_escape }}[ \\t]+ALL=.*$"
+    state: absent
+    validate: /usr/sbin/visudo -cf %s
+  tags: [console-auth]
+  when: oracle_edge_console_2fa_enabled | bool
+
+- name: Remove legacy OCI cloud user
+  ansible.builtin.user:
+    name: "{{ oracle_edge_legacy_cloud_user }}"
+    state: absent
+    remove: true
+    force: true
+  tags: [console-auth]
+  when: oracle_edge_console_2fa_enabled | bool
+
+- name: Import Grafana package signing key
+  ansible.builtin.rpm_key:
+    key: "{{ oracle_edge_grafana_repo_key_url }}"
+    state: present
+  tags: [alloy]
+
+- name: Configure Grafana RPM repository
+  ansible.builtin.yum_repository:
+    name: "{{ oracle_edge_grafana_repo_file }}"
+    description: Grafana
+    baseurl: "{{ oracle_edge_grafana_repo_url }}"
+    enabled: true
+    gpgcheck: true
+    repo_gpgcheck: true
+    gpgkey: "{{ oracle_edge_grafana_repo_key_url }}"
+    sslverify: true
+    sslcacert: /etc/pki/tls/certs/ca-bundle.crt
+  tags: [alloy]
+
+- name: Install Alloy and Oracle update helpers
+  ansible.builtin.dnf:
+    name:
+      - "{{ oracle_edge_grafana_package }}"
+      - cloud-utils-growpart
+      - util-linux
+      - yum-utils
+    state: present
+    disablerepo: NetBird
+  tags: [alloy]
+
+- name: Gather installed Oracle edge services
+  ansible.builtin.service_facts:
+  tags: [alloy]
+
+- name: Ensure NetBird service drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/system/netbird.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Limit NetBird Go runtime and memory
+  ansible.builtin.template:
+    src: netbird-memory.conf.j2
+    dest: /etc/systemd/system/netbird.service.d/10-memory.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload Oracle edge systemd
+
+- name: Ensure Alloy user can read journald
+  ansible.builtin.user:
+    name: alloy
+    groups: systemd-journal
+    append: true
+  tags: [alloy]
+
+- name: Ensure Alloy configuration directory exists
+  ansible.builtin.file:
+    path: "{{ oracle_edge_alloy_config_dir }}"
+    state: directory
+    owner: root
+    group: alloy
+    mode: '0750'
+  tags: [alloy]
+
+- name: Ensure Alloy data directory exists
+  ansible.builtin.file:
+    path: "{{ oracle_edge_alloy_data_dir }}"
+    state: directory
+    owner: alloy
+    group: alloy
+    mode: '0750'
+  tags: [alloy]
+
+- name: Check local Grafana Cloud key
+  ansible.builtin.stat:
+    path: "{{ oracle_edge_grafana_key_source_file }}"
+  register: oracle_edge_grafana_key_candidate
+  no_log: true
+  tags: [alloy]
+
+- name: Require a local Grafana Cloud key
+  ansible.builtin.assert:
+    that:
+      - oracle_edge_grafana_key_candidate.stat.exists
+    fail_msg: >-
+      No Grafana Cloud credential file exists at
+      {{ oracle_edge_grafana_key_source_file }}.
+  tags: [alloy]
+
+- name: Read local Grafana Cloud key
+  ansible.builtin.slurp:
+    src: "{{ oracle_edge_grafana_key_source_file }}"
+  register: oracle_edge_grafana_key_source
+  no_log: true
+  tags: [alloy]
+
+- name: Install Grafana Cloud key for Alloy without exposing it
+  ansible.builtin.copy:
+    dest: "{{ oracle_edge_alloy_env_file }}"
+    content: "{{ oracle_edge_grafana_key_source.content | b64decode }}"
+    owner: root
+    group: alloy
+    mode: '0640'
+  no_log: true
+  notify: Restart Oracle edge Alloy
+  tags: [alloy]
+
+- name: Disable unneeded Alloy runtime services
+  ansible.builtin.lineinfile:
+    path: /etc/sysconfig/alloy
+    regexp: '^CUSTOM_ARGS='
+    line: 'CUSTOM_ARGS="{{ oracle_edge_alloy_custom_args }}"'
+    create: true
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart Oracle edge Alloy
+  tags: [alloy]
+
+- name: Require Grafana Cloud endpoint settings
+  ansible.builtin.assert:
+    that:
+      - oracle_edge_grafana_metrics_url | length > 0
+      - oracle_edge_grafana_metrics_id | length > 0
+      - oracle_edge_grafana_logs_url | length > 0
+      - oracle_edge_grafana_logs_id | length > 0
+    fail_msg: Supply Grafana Cloud settings in private vars before managing Alloy.
+  tags: [alloy, alloy-config]
+
+- name: Configure Alloy with bounded Linux integration collection
+  ansible.builtin.template:
+    src: "{{ playbook_dir }}/roles/grafana-alloy/templates/config.alloy.j2"
+    dest: "{{ oracle_edge_alloy_config_dir }}/config.alloy"
+    owner: root
+    group: alloy
+    mode: '0640'
+    validate: /usr/bin/alloy validate %s
+  vars:
+    grafana_alloy_metrics_url: "{{ oracle_edge_grafana_metrics_url }}"
+    grafana_alloy_metrics_id: "{{ oracle_edge_grafana_metrics_id }}"
+    grafana_alloy_logs_url: "{{ oracle_edge_grafana_logs_url }}"
+    grafana_alloy_logs_id: "{{ oracle_edge_grafana_logs_id }}"
+    grafana_alloy_proxy_url: "{{ oracle_edge_alloy_proxy_url }}"
+    grafana_alloy_logs_enabled: "{{ oracle_edge_alloy_logs_enabled }}"
+    grafana_alloy_scrape_interval: "{{ oracle_edge_alloy_scrape_interval }}"
+    grafana_alloy_journal_max_age: "{{ oracle_edge_alloy_journal_max_age }}"
+    grafana_alloy_collectors: "{{ oracle_edge_alloy_collectors }}"
+  notify: Restart Oracle edge Alloy
+  register: oracle_edge_alloy_config
+  tags: [alloy, alloy-config]
+
+- name: Validate Alloy River configuration
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/alloy
+      - fmt
+      - "{{ oracle_edge_alloy_config_dir }}/config.alloy"
+  changed_when: false
+  tags: [alloy]
+
+- name: Configure Alloy service limits and network ordering
+  when: oracle_edge_alloy_service in ansible_facts.services
+  block:
+    - name: Ensure Alloy service drop-in directory exists
+      ansible.builtin.file:
+        path: /etc/systemd/system/alloy.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Install Alloy service drop-in
+      ansible.builtin.template:
+        src: alloy-dropin.conf.j2
+        dest: /etc/systemd/system/alloy.service.d/10-oracle-edge.conf
+        owner: root
+        group: root
+        mode: '0644'
+      notify:
+        - Reload Oracle edge systemd
+        - Restart Oracle edge Alloy
+  tags: [alloy]
+
+- name: Install nightly DNF update script
+  ansible.builtin.template:
+    src: oracle-edge-update.sh.j2
+    dest: /usr/local/sbin/oracle-edge-update
+    owner: root
+    group: root
+    mode: '0750'
+
+- name: Install nightly DNF update service
+  ansible.builtin.template:
+    src: oracle-edge-update.service.j2
+    dest: /etc/systemd/system/oracle-edge-update.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload Oracle edge systemd
+
+- name: Install staggered nightly DNF update timer
+  ansible.builtin.template:
+    src: oracle-edge-update.timer.j2
+    dest: /etc/systemd/system/oracle-edge-update.timer
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload Oracle edge systemd
+
+- name: Enable Alloy
+  ansible.builtin.systemd:
+    name: "{{ oracle_edge_alloy_service }}"
+    enabled: true
+    state: started
+  tags: [alloy]
+
+- name: Enable staggered update timer
+  ansible.builtin.systemd:
+    name: oracle-edge-update.timer
+    enabled: true
+    state: started
+

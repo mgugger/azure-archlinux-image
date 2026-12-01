@@ -1,0 +1,12 @@
+{
+  "apps_dir": {{ (restic_config_dir ~ '/apps') | to_json }},
+  "apps": {{ restic_backup_apps | to_nice_json }},
+  "jobs": {
+{% for name, job in restic_backup_jobs.items() %}
+    {{ name | to_json }}: {
+      "apps": {{ job.apps | to_json }},
+      "exclude_file": {{ (restic_config_dir ~ '/jobs/' ~ name ~ '.exclude') | to_json }}
+    }{{ ',' if not loop.last else '' }}
+{% endfor %}
+  }
+}

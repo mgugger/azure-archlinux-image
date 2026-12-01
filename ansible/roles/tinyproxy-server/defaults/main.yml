@@ -1,0 +1,35 @@
+---
+tinyproxy_server_port: 8888
+tinyproxy_server_interface: wt0
+tinyproxy_server_listen_address: "{{ ansible_facts[tinyproxy_server_interface].ipv4.address }}"
+tinyproxy_server_allowed_clients:
+  - 100.64.0.0/10
+tinyproxy_server_log_level: Notice
+tinyproxy_server_binary: /usr/bin/tinyproxy
+tinyproxy_server_redhat_repo: ol9_developer_EPEL
+tinyproxy_server_disabled_redhat_repos:
+  - NetBird
+tinyproxy_server_allowed_domains:
+  - "*archlinux.org"
+  - "*pkgbuild.com"
+  - keyserver.ubuntu.com
+  - keys.openpgp.org
+  - geo.mirror.pkgbuild.com
+  - fastly.mirror.pkgbuild.com
+  - "*grafana.net"
+  - github.com
+  - "*.githubusercontent.com"
+  - "*.github.com"
+  - ghcr.io
+  - "*.docker.io"
+  - "*.docker.com"
+  - huggingface.co
+  - "*.huggingface.co"
+  - "*.xethub.hf.co"
+  - "*.cdn.hf.co"
+  - graph.microsoft.com
+  - "*.onedrive.com"
+  - "*.microsoft.com"
+  - login.microsoftonline.com
+  - "*.microsoftpersonalcontent.com"
+  - "*.live.com"

@@ -1,0 +1,324 @@
+---
+- name: Validate Garage rclone settings
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.os_family == 'Archlinux'
+      - rclone_garage_domain is match('^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?[.])+[a-zA-Z]{2,63}$')
+      - rclone_garage_bind_address | length > 0
+      - rclone_garage_gui_user is match('^[a-zA-Z0-9_.-]+$')
+      - rclone_garage_gui_password is match('^[a-zA-Z0-9._~-]{24,128}$')
+      - not ansible_check_mode
+    fail_msg: Supply a private GUI password of 24-128 URL-safe characters and run without --check.
+  no_log: true
+
+- name: Install rclone and FUSE for Garage
+  community.general.pacman:
+    name: [rclone, fuse3]
+    state: present
+    update_cache: false
+  environment:
+    http_proxy: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    https_proxy: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+
+- name: Create the unprivileged rclone GUI group
+  tags: [rclone-mount-access]
+  ansible.builtin.group:
+    name: rclone-gui
+    system: true
+
+- name: Create the unprivileged rclone GUI account
+  ansible.builtin.user:
+    name: rclone-gui
+    group: rclone-gui
+    system: true
+    create_home: false
+    shell: /usr/bin/nologin
+
+- name: Create the shared media mount group
+  tags: [rclone-mount-access]
+  ansible.builtin.group:
+    name: rclone-media
+    system: true
+
+- name: Read the rclone GUI group identity
+  tags: [rclone-mount-access]
+  ansible.builtin.getent:
+    database: group
+    key: rclone-gui
+
+- name: Record the rclone GUI group ID
+  tags: [rclone-mount-access]
+  ansible.builtin.set_fact:
+    rclone_garage_gui_gid: "{{ ansible_facts.getent_group['rclone-gui'][1] }}"
+
+- name: Read the rclone GUI account identity
+  tags: [rclone-mount-access]
+  ansible.builtin.getent:
+    database: passwd
+    key: rclone-gui
+
+- name: Record the rclone GUI user ID
+  tags: [rclone-mount-access]
+  ansible.builtin.set_fact:
+    rclone_garage_gui_uid: "{{ ansible_facts.getent_passwd['rclone-gui'][1] }}"
+
+- name: Read the shared media mount group identity
+  tags: [rclone-mount-access]
+  ansible.builtin.getent:
+    database: group
+    key: rclone-media
+
+- name: Create existing rclone mount drop-in directories
+  tags: [rclone-mount-access]
+  ansible.builtin.file:
+    path: "/etc/systemd/system/rclone-{{ item }}.service.d"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop: [onedrive, media]
+
+- name: Restrict the existing rclone mounts to their access groups
+  tags: [rclone-mount-access]
+  ansible.builtin.template:
+    src: existing-mount.conf.j2
+    dest: "/etc/systemd/system/rclone-{{ item }}.service.d/20-rclone-gui.conf"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [onedrive, media]
+  notify: [Reload systemd for Garage rclone, Restart existing rclone mounts for GUI access]
+
+- name: Create media consumer drop-in directories
+  tags: [rclone-mount-access]
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.d"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop: "{{ rclone_garage_media_services }}"
+
+- name: Grant configured system services access to the media mount only
+  tags: [rclone-mount-access]
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item }}.d/30-rclone-media.conf"
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      [Unit]
+      After=rclone-media.service
+      Requires=rclone-media.service
+      PartOf=rclone-media.service
+
+      [Service]
+      SupplementaryGroups=rclone-media
+  loop: "{{ rclone_garage_media_services }}"
+  notify: [Reload systemd for Garage rclone, Restart rclone media consumers]
+
+- name: Create the private Garage rclone state directory
+  ansible.builtin.file:
+    path: "{{ rclone_garage_state_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Install Garage rclone provisioning helper
+  ansible.builtin.copy:
+    src: provision.py
+    dest: /usr/local/lib/garage-rclone-provision
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Provision Garage buckets, keys, and crypt configuration
+  ansible.builtin.command:
+    argv:
+      - /usr/local/lib/garage-rclone-provision
+      - --directory
+      - "{{ rclone_garage_state_dir }}"
+      - --mounts
+      - "{{ rclone_garage_mounts | to_json }}"
+  register: rclone_garage_provision
+  changed_when: (rclone_garage_provision.stdout | from_json).changed
+  notify: Restart Garage rclone mounts
+
+- name: Create Garage rclone mountpoints
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+  loop: "{{ rclone_garage_mounts }}"
+
+- name: Install Garage rclone mount services
+  tags: [rclone-mount-access]
+  ansible.builtin.template:
+    src: mount.service.j2
+    dest: "/etc/systemd/system/rclone-{{ item.name }}.service"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: "{{ rclone_garage_mounts }}"
+  notify: [Reload systemd for Garage rclone, Restart Garage rclone mounts]
+
+- name: Create the rclone GUI configuration directory
+  ansible.builtin.file:
+    path: /etc/rclone-gui
+    state: directory
+    owner: root
+    group: rclone-gui
+    mode: '0750'
+
+- name: Install the rclone GUI filesystem sandbox
+  ansible.builtin.copy:
+    src: gui-sandbox.py
+    dest: /usr/local/lib/rclone-gui-sandbox
+    owner: root
+    group: root
+    mode: '0755'
+  notify: Restart Garage rclone GUI
+
+- name: Configure GUI access to the active mounts
+  ansible.builtin.template:
+    src: gui.conf.j2
+    dest: /etc/rclone-gui/rclone.conf
+    owner: root
+    group: rclone-gui
+    mode: '0640'
+  notify: Restart Garage rclone GUI
+
+- name: Install private GUI credentials
+  ansible.builtin.template:
+    src: gui.env.j2
+    dest: "{{ rclone_garage_state_dir }}/gui.env"
+    owner: root
+    group: root
+    mode: '0600'
+  notify: Restart Garage rclone GUI
+  no_log: true
+  diff: false
+
+- name: Install rclone GUI service
+  tags: [rclone-mount-access]
+  ansible.builtin.template:
+    src: gui.service.j2
+    dest: /etc/systemd/system/rclone-gui.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify: [Reload systemd for Garage rclone, Restart Garage rclone GUI]
+
+- name: Apply Garage rclone service configuration
+  tags: [rclone-mount-access]
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable Garage rclone mounts
+  tags: [rclone-mount-access]
+  ansible.builtin.systemd:
+    name: "rclone-{{ item.name }}.service"
+    enabled: true
+    state: started
+  loop: "{{ rclone_garage_mounts }}"
+
+- name: Enable the rclone GUI
+  tags: [rclone-mount-access]
+  ansible.builtin.systemd:
+    name: rclone-gui.service
+    enabled: true
+    state: started
+
+- name: Verify the authenticated local rclone GUI API
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ rclone_garage_gui_api_port }}/core/version"
+    method: POST
+    body_format: json
+    body: {}
+    url_username: "{{ rclone_garage_gui_user }}"
+    url_password: "{{ rclone_garage_gui_password }}"
+    force_basic_auth: true
+    use_proxy: false
+    status_code: 200
+  register: rclone_garage_gui_health
+  retries: 10
+  delay: 2
+  until: rclone_garage_gui_health.status | default(0) == 200
+  no_log: true
+
+- name: Require the internal Caddy firewall guard
+  ansible.builtin.command:
+    argv: [/usr/bin/nft, list, chain, inet, filter, input]
+  register: rclone_garage_firewall
+  changed_when: false
+
+- name: Verify the GUI listener is restricted to NetBird
+  ansible.builtin.assert:
+    that:
+      - >-
+        ('iifname != "wt0" ip daddr ' ~ rclone_garage_bind_address ~ ' tcp dport { 80, 443 } drop comment "ansible-caddy-internal-tcp"') in rclone_garage_firewall.stdout
+      - >-
+        ('iifname != "wt0" ip daddr ' ~ rclone_garage_bind_address ~ ' udp dport 443 drop comment "ansible-caddy-internal-udp"') in rclone_garage_firewall.stdout
+    fail_msg: Apply networking-hardening and Caddy for this internal address first.
+
+- name: Inspect the existing rclone GUI Caddy site
+  ansible.builtin.stat:
+    path: /etc/caddy/sites/internal/rclone-gui.caddy
+  register: rclone_garage_caddy_previous
+
+- name: Stage and validate the rclone GUI Caddy site
+  block:
+    - name: Install the internal rclone GUI Caddy site
+      ansible.builtin.template:
+        src: gui.caddy.j2
+        dest: /etc/caddy/sites/internal/rclone-gui.caddy
+        owner: root
+        group: root
+        mode: '0644'
+        backup: true
+        validate: /usr/bin/caddy validate --adapter caddyfile --config %s
+      register: rclone_garage_caddy_site
+      notify: Reload Caddy for Garage rclone
+
+    - name: Validate the complete Caddy configuration
+      ansible.builtin.command:
+        argv: [/usr/bin/caddy, validate, --adapter, caddyfile, --config, /etc/caddy/Caddyfile]
+      changed_when: false
+  rescue:
+    - name: Restore the previous rclone GUI Caddy site
+      ansible.builtin.copy:
+        src: "{{ rclone_garage_caddy_site.backup_file }}"
+        dest: /etc/caddy/sites/internal/rclone-gui.caddy
+        remote_src: true
+        owner: "{{ rclone_garage_caddy_previous.stat.uid }}"
+        group: "{{ rclone_garage_caddy_previous.stat.gid }}"
+        mode: preserve
+      when:
+        - rclone_garage_caddy_site is defined
+        - rclone_garage_caddy_site.backup_file is defined
+
+    - name: Remove a newly created invalid rclone GUI Caddy site
+      ansible.builtin.file:
+        path: /etc/caddy/sites/internal/rclone-gui.caddy
+        state: absent
+      when:
+        - not rclone_garage_caddy_previous.stat.exists
+        - rclone_garage_caddy_site is defined
+        - rclone_garage_caddy_site.changed | default(false)
+
+    - name: Report the rclone GUI Caddy configuration failure
+      ansible.builtin.fail:
+        msg: Rclone GUI Caddy validation failed; the previous site was restored.
+
+- name: Apply the rclone GUI Caddy site
+  ansible.builtin.meta: flush_handlers
+
+- name: Check for Restic configuration backup registration
+  ansible.builtin.stat:
+    path: "{{ rclone_garage_restic_files_path }}"
+  register: rclone_garage_restic_stat
+
+- name: Register Garage rclone credentials for backup
+  ansible.builtin.lineinfile:
+    path: "{{ rclone_garage_restic_files_path }}"
+    line: "{{ rclone_garage_state_dir }}"
+  when: rclone_garage_restic_stat.stat.exists

@@ -1,0 +1,325 @@
+---
+- name: Ensure journald drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Stop vm-hub local AdGuard Home
+  ansible.builtin.systemd:
+    name: adguardhome.service
+    state: stopped
+    enabled: false
+  failed_when: false
+
+- name: Check legacy vm-hub AdGuard UI credentials
+  ansible.builtin.stat:
+    path: "{{ host_maintenance_caddy_adguard_credentials_old }}"
+  register: host_maintenance_old_adguard_credentials
+
+- name: Preserve AdGuard Caddy UI credentials
+  ansible.builtin.copy:
+    src: "{{ host_maintenance_caddy_adguard_credentials_old }}"
+    dest: "{{ host_maintenance_caddy_adguard_credentials }}"
+    remote_src: true
+    force: false
+    owner: root
+    group: caddy
+    mode: '0640'
+  when: host_maintenance_old_adguard_credentials.stat.exists
+  no_log: true
+
+- name: Check preserved AdGuard Caddy UI credentials
+  ansible.builtin.stat:
+    path: "{{ host_maintenance_caddy_adguard_credentials }}"
+  register: host_maintenance_adguard_credentials_stat
+
+- name: Read preserved AdGuard Caddy UI credentials
+  ansible.builtin.slurp:
+    src: "{{ host_maintenance_caddy_adguard_credentials }}"
+  register: host_maintenance_adguard_credentials
+  no_log: true
+  when: host_maintenance_adguard_credentials_stat.stat.exists
+
+- name: Install OCI AdGuard UI proxy routes only
+  ansible.builtin.template:
+    src: adguard-remote.caddy.j2
+    dest: /etc/caddy/sites/internal/adguardhome.caddy
+    owner: root
+    group: caddy
+    mode: '0640'
+  vars:
+    host_maintenance_caddy_adguard_ui: "{{ host_maintenance_adguard_credentials.content | b64decode | from_json }}"
+  no_log: true
+  when: host_maintenance_adguard_credentials_stat.stat.exists
+  notify: Reload Caddy
+
+- name: Remove local AdGuard package
+  community.general.pacman:
+    name: adguardhome
+    state: absent
+    extra_args: --noconfirm
+
+- name: Remove vm-hub local AdGuard files and state
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/lib/adguardhome
+    - /usr/local/lib/adguardhome
+    - /etc/adguardhome/managed.yml
+    - /etc/adguardhome/netbird-api-token
+    - /etc/adguardhome/ui-credentials.json
+    - /etc/systemd/system/adguardhome.service.d
+    - /etc/nftables.d/adguardhome-input.nft
+    - /etc/nftables.d/adguardhome-output.nft
+
+- name: Remove empty legacy AdGuard configuration directory
+  ansible.builtin.command:
+    argv: [/usr/bin/rmdir, /etc/adguardhome]
+  register: host_maintenance_adguard_rmdir
+  changed_when: host_maintenance_adguard_rmdir.rc == 0
+  failed_when: false
+
+- name: Remove local AdGuard service account
+  ansible.builtin.user:
+    name: adguardhome
+    state: absent
+    remove: true
+  failed_when: false
+
+- name: Reload systemd and firewall after AdGuard removal
+  ansible.builtin.systemd:
+    daemon_reload: true
+  notify:
+    - Reload nftables
+    - Reload Caddy
+
+- name: Limit persistent journal storage and retention
+  ansible.builtin.copy:
+    dest: /etc/systemd/journald.conf.d/10-storage-limits.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      [Journal]
+      SystemMaxUse={{ host_maintenance_journal_max_use }}
+      MaxRetentionSec={{ host_maintenance_journal_max_retention }}
+  notify: Restart journald
+
+- name: Validate console and sudo TOTP settings
+  tags: [console-auth]
+  ansible.builtin.assert:
+    that:
+      - host_maintenance_console_user is match('^[a-z_][a-z0-9_-]{0,31}$')
+      - host_maintenance_console_password | length >= 10
+      - host_maintenance_totp_base32 is match('^[A-Z2-7]+=*$')
+  when: host_maintenance_console_2fa_enabled | bool
+  no_log: true
+
+- name: Install local OATH PAM support on Arch Linux
+  tags: [console-auth]
+  community.general.pacman:
+    name: oath-toolkit
+    state: present
+    update_cache: false
+  when: host_maintenance_console_2fa_enabled | bool
+
+- name: Set console account password hash
+  tags: [console-auth]
+  ansible.builtin.shell: |
+    password_hash="$(printf '%s\n' {{ host_maintenance_console_password | quote }} | /usr/bin/openssl passwd -6 -stdin)"
+    /usr/bin/usermod --password "$password_hash" {{ host_maintenance_console_user | quote }}
+  args:
+    executable: /bin/bash
+  when: host_maintenance_console_2fa_enabled | bool
+  no_log: true
+
+- name: Convert vm-hub base32 TOTP secret
+  tags: [console-auth]
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python
+      - -c
+      - "import base64,sys; value=sys.stdin.read().strip(); print(base64.b32decode(value + '=' * ((8 - len(value) % 8) % 8)).hex())"
+    stdin: "{{ host_maintenance_totp_base32 }}"
+  register: host_maintenance_totp_hex
+  changed_when: false
+  when: host_maintenance_console_2fa_enabled | bool
+  no_log: true
+
+- name: Install vm-hub local TOTP secret
+  tags: [console-auth]
+  ansible.builtin.copy:
+    dest: /etc/security/users.oath
+    owner: root
+    group: root
+    mode: '0600'
+    content: |
+      HOTP/T30/6 {{ host_maintenance_console_user }} - {{ host_maintenance_totp_hex.stdout }}
+  when: host_maintenance_console_2fa_enabled | bool
+  no_log: true
+
+- name: Keep vm-hub SSH sudo password-only
+  tags: [console-auth]
+  ansible.builtin.lineinfile:
+    path: /etc/pam.d/sudo
+    regexp: '^auth[ \t]+(?:required|requisite)[ \t]+pam_oath[.]so'
+    state: absent
+  when: host_maintenance_console_2fa_enabled | bool
+
+- name: Require TOTP after password for vm-hub console login
+  tags: [console-auth]
+  ansible.builtin.lineinfile:
+    path: /etc/pam.d/login
+    regexp: '^auth[ \t]+requisite[ \t]+pam_oath[.]so'
+    line: auth requisite pam_oath.so usersfile=/etc/security/users.oath window=3 digits=6
+    insertafter: '^auth[ \t]+include[ \t]+system-local-login$'
+  when: host_maintenance_console_2fa_enabled | bool
+
+- name: Require authenticated sudo for console user
+  tags: [console-auth]
+  ansible.builtin.lineinfile:
+    path: /etc/sudoers.d/90-cloud-init-users
+    regexp: "^{{ host_maintenance_console_user | regex_escape }}[ \\t]+ALL=.*$"
+    line: "{{ host_maintenance_console_user }} ALL=(ALL:ALL) ALL"
+    create: true
+    owner: root
+    group: root
+    mode: '0440'
+    validate: /usr/bin/visudo -cf %s
+  when: host_maintenance_console_2fa_enabled | bool
+
+- name: Check tmpfs systemd drop-in
+  ansible.builtin.stat:
+    path: /etc/systemd/system/tmp.mount.d/size.conf
+  register: host_maintenance_tmp_mount_dropin
+
+- name: Protect the tmpfs systemd drop-in from local modification
+  ansible.builtin.file:
+    path: /etc/systemd/system/tmp.mount.d/size.conf
+    owner: root
+    group: root
+    mode: '0644'
+  when: host_maintenance_tmp_mount_dropin.stat.exists
+
+- name: Check for host audit rules
+  ansible.builtin.stat:
+    path: "{{ host_maintenance_audit_rules_file }}"
+  register: host_maintenance_audit_rules_stat
+
+- name: Install audit rule target filter
+  ansible.builtin.copy:
+    src: filter-audit-rules.py
+    dest: /usr/local/sbin/filter-audit-rules
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Remove audit watches for paths that do not exist
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/filter-audit-rules
+      - "{{ host_maintenance_audit_rules_file }}"
+  register: host_maintenance_audit_filter
+  changed_when: host_maintenance_audit_filter.stdout | int > 0
+  when: host_maintenance_audit_rules_stat.stat.exists
+  notify: Reload audit rules
+
+- name: Remove unused Audiobookshelf package
+  community.general.pacman:
+    name: audiobookshelf
+    state: absent
+    extra_args: --noconfirm
+
+- name: Check pacman auto-update script
+  ansible.builtin.stat:
+    path: /usr/bin/pacman-auto-update
+  register: host_maintenance_pacman_script
+
+- name: Repair multiline command handling in pacman auto-update
+  ansible.builtin.replace:
+    path: /usr/bin/pacman-auto-update
+    regexp: '^(\s*)elif ! error=.*$'
+    replace: '\1elif ! error="$("${commands[@]}" 2>&1 >"/dev/null")" ; then'
+  when: host_maintenance_pacman_script.stat.exists
+
+- name: Pass orphan package names as distinct Pacman arguments
+  ansible.builtin.replace:
+    path: /usr/bin/pacman-auto-update
+    regexp: '(?ms)^pruneOrphans \(\) \{\n.*?^\}\n'
+    replace: |
+      pruneOrphans () {
+        local -a orphans
+        mapfile -t orphans < <(pacman --query --deps --unrequired --quiet || true)
+
+        if [[ -n "${orphans[*]}" ]]; then
+          so pacman --noconfirm --remove --recursive --unneeded "${orphans[@]}"
+        fi
+      }
+  when: host_maintenance_pacman_script.stat.exists
+
+- name: Keep the Pacman cache empty after automatic updates
+  when: host_maintenance_pacman_script.stat.exists
+  block:
+    - name: Ensure pacman-auto-update drop-in directory exists
+      ansible.builtin.file:
+        path: /etc/systemd/system/pacman-auto-update.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Install automatic Pacman cache cleanup
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/pacman-auto-update.service.d/20-cache-cleanup.conf
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Service]
+          ExecStartPost=/usr/bin/find /var/cache/pacman/pkg -mindepth 1 -maxdepth 1 -type f -delete
+      notify: Reload systemd
+
+- name: Find orphaned dependency packages
+  ansible.builtin.command:
+    argv: [/usr/bin/pacman, --query, --deps, --unrequired, --quiet]
+  register: host_maintenance_orphans
+  changed_when: false
+  failed_when: host_maintenance_orphans.rc not in [0, 1]
+
+- name: Remove orphaned dependency packages
+  ansible.builtin.command:
+    argv: "{{ ['/usr/bin/pacman', '--noconfirm', '--remove', '--recursive', '--unneeded'] + host_maintenance_orphans.stdout_lines }}"
+  when: host_maintenance_orphans.stdout_lines | length > 0
+  register: host_maintenance_orphan_removal
+  changed_when: host_maintenance_orphan_removal.rc == 0
+
+- name: Find cached Pacman packages
+  ansible.builtin.find:
+    paths: /var/cache/pacman/pkg
+    file_type: file
+  register: host_maintenance_pacman_cache_files
+
+- name: Clear existing Pacman package cache
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/find
+      - /var/cache/pacman/pkg
+      - -mindepth
+      - '1'
+      - -maxdepth
+      - '1'
+      - -type
+      - f
+      - -delete
+  when: host_maintenance_pacman_cache_files.matched | int > 0
+  changed_when: true
+
+- name: Reset repaired failed units
+  ansible.builtin.command:
+    argv: [/usr/bin/systemctl, reset-failed, audit-rules.service, pacman-auto-update.service]
+  changed_when: false
+  failed_when: false

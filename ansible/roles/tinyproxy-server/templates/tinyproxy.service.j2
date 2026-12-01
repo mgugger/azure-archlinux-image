@@ -1,0 +1,37 @@
+[Unit]
+Description=Tinyproxy Web Proxy Server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=tinyproxy
+Group=tinyproxy
+ExecStart={{ tinyproxy_server_binary }} -d -c /etc/tinyproxy/tinyproxy.conf
+Restart=on-failure
+RestartSec=5
+RuntimeDirectory=tinyproxy
+RuntimeDirectoryMode=0750
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=full
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+CPUQuota=75%
+MemoryHigh=128M
+MemoryMax=256M
+TasksMax=128
+OOMPolicy=stop
+
+[Install]
+WantedBy=multi-user.target

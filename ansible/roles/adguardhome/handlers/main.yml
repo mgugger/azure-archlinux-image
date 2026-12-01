@@ -17,3 +17,12 @@
   ansible.builtin.systemd:
     name: adguardhome.service
     state: restarted
+
+- name: Reload systemd for Oracle AdGuard Home
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Restart Oracle AdGuard Home
+  ansible.builtin.systemd:
+    name: adguardhome.service
+    state: restarted

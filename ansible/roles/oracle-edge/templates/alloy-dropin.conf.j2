@@ -1,0 +1,17 @@
+[Unit]
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile={{ oracle_edge_alloy_env_file }}
+Environment=GOMEMLIMIT={{ oracle_edge_alloy_go_memory_limit }}
+Environment=GOGC=50
+CPUQuota={{ oracle_edge_alloy_cpu_quota }}
+MemoryHigh={{ oracle_edge_alloy_memory_high }}
+MemoryMax={{ oracle_edge_alloy_memory_max }}
+TasksMax=96
+OOMPolicy=stop
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

@@ -1,0 +1,10 @@
+---
+- name: Reload systemd for Tinyproxy server
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Restart Tinyproxy server
+  ansible.builtin.systemd:
+    name: tinyproxy.service
+    state: restarted
+  when: not ansible_check_mode

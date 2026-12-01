@@ -1,0 +1,45 @@
+[Unit]
+Description=Rclone Web GUI
+Requires=rclone-onedrive.service rclone-media.service{% for mount in rclone_garage_mounts %} rclone-{{ mount.name }}.service{% endfor %}{{ '' }}
+BindsTo=rclone-onedrive.service rclone-media.service{% for mount in rclone_garage_mounts %} rclone-{{ mount.name }}.service{% endfor %}{{ '' }}
+PartOf=rclone-onedrive.service rclone-media.service{% for mount in rclone_garage_mounts %} rclone-{{ mount.name }}.service{% endfor %}{{ '' }}
+After=rclone-onedrive.service rclone-media.service{% for mount in rclone_garage_mounts %} rclone-{{ mount.name }}.service{% endfor %}{{ '' }}
+
+[Service]
+User=rclone-gui
+Group=rclone-gui
+SupplementaryGroups=rclone-media
+EnvironmentFile={{ rclone_garage_state_dir }}/gui.env
+ExecStartPre=/usr/bin/mountpoint -q /mnt/onedrive
+ExecStartPre=/usr/bin/mountpoint -q /mnt/media
+{% for mount in rclone_garage_mounts %}
+ExecStartPre=/usr/bin/mountpoint -q {{ mount.path }}
+{% endfor %}
+ExecStart=/usr/bin/python3 /usr/local/lib/rclone-gui-sandbox \
+  --write-dir /mnt/onedrive --write-dir /mnt/media \
+  --read-dir {{ rclone_garage_onedrive_backup_path }} \
+{% for mount in rclone_garage_mounts %}
+  --{{ 'read' if mount.read_only | default(false) else 'write' }}-dir {{ mount.path }} \
+{% endfor %}
+  --read-file /etc/rclone-gui/rclone.conf \
+  --read-file /usr/lib/libc.so.6 \
+  --exec-file /usr/lib64/ld-linux-x86-64.so.2 \
+  --exec-file /usr/bin/rclone \
+  -- /usr/bin/rclone gui --no-open-browser --config /etc/rclone-gui/rclone.conf --addr 127.0.0.1:{{ rclone_garage_gui_port }} --api-addr 127.0.0.1:{{ rclone_garage_gui_api_port }} --rc-allow-origin https://{{ rclone_garage_domain }} --log-level ERROR
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/mnt/onedrive /mnt/media{% for mount in rclone_garage_mounts if not (mount.read_only | default(false)) %} {{ mount.path }}{% endfor %}{{ '' }}
+ReadOnlyPaths={{ rclone_garage_onedrive_backup_path }}{% for mount in rclone_garage_mounts if mount.read_only | default(false) %} {{ mount.path }}{% endfor %}{{ '' }}
+MemoryHigh=256M
+MemoryMax=384M
+TasksMax=256
+
+[Install]
+WantedBy=multi-user.target

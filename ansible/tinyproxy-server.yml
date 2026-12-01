@@ -1,0 +1,6 @@
+---
+- name: Manage a NetBird-only Tinyproxy endpoint
+  hosts: tinyproxy_servers
+  become: true
+  roles:
+    - tinyproxy-server

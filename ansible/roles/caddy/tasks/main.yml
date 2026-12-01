@@ -10,6 +10,7 @@
       - caddy_public_bind_addresses | intersect(caddy_internal_bind_addresses) | length == 0
       - "'0.0.0.0' not in caddy_public_bind_addresses + caddy_internal_bind_addresses"
       - "'::' not in caddy_public_bind_addresses + caddy_internal_bind_addresses"
+      - caddy_public_key_type in ['p384', 'rsa4096']
     fail_msg: Supply real host settings through AZURE_ARCHLINUX_HOST_VARS or an external -e @vars-file; repository defaults are examples only.
 
 - name: Keep additional internal hostnames distinct from the shared primary site
@@ -24,10 +25,10 @@
     state: present
     update_cache: false
   environment:
-    http_proxy: "http://127.0.0.1:8888"
-    https_proxy: "http://127.0.0.1:8888"
-    HTTP_PROXY: "http://127.0.0.1:8888"
-    HTTPS_PROXY: "http://127.0.0.1:8888"
+    http_proxy: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    https_proxy: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    HTTP_PROXY: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    HTTPS_PROXY: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
 
 - name: Ensure caddy service drop-in directory exists
   ansible.builtin.file:
@@ -123,6 +124,31 @@
     group: root
     mode: '0755'
   loop: [public, internal]
+
+- name: Ensure Caddy snippet directory exists
+  ansible.builtin.file:
+    path: /etc/caddy/snippets
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Manage Jellyfin artwork restriction snippet
+  ansible.builtin.copy:
+    src: jellyfin-no-artwork.caddy
+    dest: /etc/caddy/snippets/jellyfin-no-artwork.caddy
+    owner: root
+    group: root
+    mode: '0644'
+  when: caddy_jellyfin_disable_artwork | bool
+  notify: Restart caddy
+
+- name: Remove Jellyfin artwork restriction snippet when disabled
+  ansible.builtin.file:
+    path: /etc/caddy/snippets/jellyfin-no-artwork.caddy
+    state: absent
+  when: not caddy_jellyfin_disable_artwork | bool
+  notify: Restart caddy
 
 # Fail closed before replacing any legacy public application routes. This also
 # applies the interface restriction before starting the internal TLS listener.

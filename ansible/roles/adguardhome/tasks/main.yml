@@ -13,7 +13,7 @@
       - adguardhome_dns_port | int != adguardhome_http_port | int
       - adguardhome_quad9_ips == ['9.9.9.9', '149.112.112.112']
       - adguardhome_upstreams == ['https://9.9.9.9/dns-query', 'https://149.112.112.112/dns-query']
-      - adguardhome_proxy_url == 'http://127.0.0.1:8888'
+      - adguardhome_proxy_url is match('^http://proxy:[0-9]+$') or adguardhome_proxy_url is match('^http://[a-zA-Z0-9.-]+:[0-9]+$')
       - adguardhome_netbird_api_url is match('^http://127[.]0[.]0[.]1:[0-9]+/api$')
     fail_msg: Use a real NetBird IPv4 address, unprivileged ports, literal-IP Quad9 DoH, and the local HTTP proxy.
 

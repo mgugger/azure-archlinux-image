@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 """Reconcile only managed AdGuard keys, while the service is stopped."""
 import argparse
 import copy

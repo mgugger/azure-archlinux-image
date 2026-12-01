@@ -1,0 +1,17 @@
+.snapshots/*
+/etc/jellyfin
+/var/lib/jellyfin
+/var/backups/jellyfin-settings
+/var/lib/open-webui
+{% if open_webui_data_dir | default('/var/lib/open-webui') | regex_replace('/+$', '') != '/var/lib/open-webui' %}
+{{ open_webui_data_dir | default('/var/lib/open-webui') | regex_replace('/+$', '') }}
+{% endif %}
+/etc/open-webui
+/mnt/onedrive
+/mnt/onedrive/**
+/mnt/media
+/mnt/media/**
+/mnt/garage
+/mnt/garage/**
+/mnt/garage-backup
+/mnt/garage-backup/**

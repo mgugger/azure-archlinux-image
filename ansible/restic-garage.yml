@@ -1,0 +1,16 @@
+---
+- name: Configure Restic backups to Garage
+  hosts: role_rclone_garage:&role_restic
+  become: true
+  vars:
+    restic_garage_enabled: true
+    restic_application_backups: true
+  pre_tasks:
+    - name: Load private host configuration from outside the repository
+      ansible.builtin.include_vars:
+        file: "{{ lookup('ansible.builtin.env', 'AZURE_ARCHLINUX_HOST_VARS') }}"
+      when: lookup('ansible.builtin.env', 'AZURE_ARCHLINUX_HOST_VARS') | length > 0
+      tags: always
+  roles:
+    - role: restic
+      tags: [restic-garage]

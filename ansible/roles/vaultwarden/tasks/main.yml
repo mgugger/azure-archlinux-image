@@ -18,10 +18,10 @@
     state: present
     update_cache: false
   environment:
-    http_proxy: "http://127.0.0.1:8888"
-    https_proxy: "http://127.0.0.1:8888"
-    HTTP_PROXY: "http://127.0.0.1:8888"
-    HTTPS_PROXY: "http://127.0.0.1:8888"
+    http_proxy: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    https_proxy: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    HTTP_PROXY: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    HTTPS_PROXY: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
 
 - name: Ensure vaultwarden managed directories exist
   ansible.builtin.file:

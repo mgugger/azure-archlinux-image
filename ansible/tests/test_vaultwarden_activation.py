@@ -35,6 +35,8 @@ class VaultwardenActivationTests(unittest.TestCase):
         lifecycle = next(c["content"] for c in copies
                          if "zz-socket-activation.conf" in c["dest"])
         self.assertIn("StopWhenUnneeded=yes", lifecycle)
+        self.assertNotIn("After=network-online.target", lifecycle)
+        self.assertNotIn("Wants=network-online.target", lifecycle)
         self.assertIn("EnvironmentFile={{ vaultwarden_activation_env_file }}", lifecycle)
         original_env = next(c for c in copies if c["dest"] == "{{ vaultwarden_env_file }}")
         self.assertFalse(original_env["force"])

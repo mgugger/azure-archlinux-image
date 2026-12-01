@@ -20,8 +20,3 @@ jellyfin_metadata_refresh_concurrency: 1
 jellyfin_managed_paths:
   - /var/lib/jellyfin
   - /var/log/jellyfin
-
-jellyfin_restic_root_files_path: /etc/restic/root.files
-jellyfin_backup_paths:
-  - /etc/jellyfin
-  - /var/lib/jellyfin

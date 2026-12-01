@@ -8,12 +8,20 @@ immich_db_data_location: ./postgres
 immich_version: v3
 immich_timezone: Europe/Zurich
 immich_port: 2283
+immich_server_cpus: 1.5
+immich_server_memory: 640M
+immich_machine_learning_cpus: 1
+immich_machine_learning_memory: 384M
+immich_database_cpus: 0.75
+immich_database_memory: 256M
+immich_redis_cpus: 0.25
+immich_redis_memory: 96M
 immich_db_username: postgres
 immich_db_database_name: immich
 # Leave empty to preserve an existing .env file.
 immich_db_password: ""
-immich_host_proxy_url: http://127.0.0.1:8888
-immich_container_proxy_url: http://10.89.0.1:8888
+immich_host_proxy_url: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+immich_container_proxy_url: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
 immich_network_subnet: 10.89.0.0/24
 immich_network_gateway: 10.89.0.1
 immich_network_name: immich_default
@@ -23,4 +31,5 @@ immich_redis_image: docker.io/valkey/valkey:9@sha256:3b55fbaa0cd93cf0d9d961f405e
 immich_database_image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23
 immich_media_service: rclone-media.service
 immich_media_mount: /mnt/media
+immich_boot_delay_sec: 10
 immich_restic_files_path: /etc/restic/root.files

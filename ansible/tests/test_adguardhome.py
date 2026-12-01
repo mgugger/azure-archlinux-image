@@ -21,7 +21,7 @@ class AdGuardTests(unittest.TestCase):
         for name in ['bootstrap_dns', 'fallback_dns', 'local_ptr_upstreams']:
             self.assertEqual(config['dns'][name], [])
         self.assertFalse(config['dns']['use_private_ptr_resolvers'])
-        self.assertEqual(config['http_proxy'], 'http://127.0.0.1:8888')
+        self.assertEqual(config['http_proxy'], 'http://proxy:8888')
         self.assertEqual(config['http']['address'], '127.0.0.1:3001')
         self.assertNotIn('0.0.0.0', config['dns']['bind_hosts'])
         self.assertEqual(config['filtering']['filters_update_interval'], 24)
@@ -39,7 +39,9 @@ class AdGuardTests(unittest.TestCase):
     def test_packaged_service_no_https_proxy_environment(self):
         service = render('adguardhome', 'service.conf.j2')
         self.assertIn('UnsetEnvironment=HTTP_PROXY HTTPS_PROXY', service)
-        self.assertNotIn('Environment=', service.replace('UnsetEnvironment=', ''))
+        for key in ('HTTP_PROXY=', 'HTTPS_PROXY=', 'http_proxy=', 'https_proxy='):
+            self.assertNotIn('Environment=' + key,
+                             service.replace('UnsetEnvironment=', ''))
         self.assertIn('--no-check-update', service)
         tasks = load_yaml(ROLES_DIR / 'adguardhome/tasks/main.yml')
         install = next(t['community.general.pacman'] for t in tasks if 'community.general.pacman' in t)
@@ -51,9 +53,14 @@ class AdGuardTests(unittest.TestCase):
     def test_caddy_ui_is_private_and_password_protected(self):
         site = render('adguardhome', 'adguardhome.caddy.j2',
                       adguardhome_ui_credentials={'username': 'admin', 'hash': '$2a$test'},
+                      adguardhome_remote_uis=[
+                          {'hostname': 'dns1.example.com', 'upstream': '100.64.0.11:3001'},
+                          {'hostname': 'dns2.example.com', 'upstream': '100.64.0.12:3001'},
+                      ],
                       caddy_internal_bind_addresses=['100.64.0.10', 'fd00::10'])
-        self.assertEqual(site.count('bind 100.64.0.10 fd00::10'), 2)
-        self.assertIn('tls internal', site)
+        self.assertEqual(site.count('bind 100.64.0.10 fd00::10'), 6)
+        self.assertEqual(site.count('tls internal\n'), 3)
+        self.assertNotIn('key_type ed25519', site)
         self.assertIn('basic_auth {', site)
         self.assertIn('reverse_proxy 127.0.0.1:3001', site)
         self.assertNotIn('0.0.0.0', site)
@@ -62,12 +69,23 @@ class AdGuardTests(unittest.TestCase):
         merge = helper('merge-config').merge
         current = {'users': [{'name': 'admin', 'password': 'hash'}],
                    'dns': {'port': 53, 'cache_size': 100}, 'schema_version': 34}
-        desired = {'dns': {'port': 5354}, 'http_proxy': 'http://127.0.0.1:8888'}
+        desired = {'dns': {'port': 5354}, 'http_proxy': 'http://proxy:8888'}
         merged = merge(current, desired)
         self.assertEqual(merged['users'], current['users'])
         self.assertEqual(merged['dns']['cache_size'], 100)
         self.assertEqual(merge(merged, desired), merged)
         self.assertEqual(current['dns']['port'], 53)
+
+    def test_dns_rewrites_are_not_managed(self):
+        import yaml
+        desired = yaml.safe_load(render('adguardhome', 'managed.yml.j2'))
+        self.assertNotIn('rewrites', desired['filtering'])
+        self.assertNotIn('rewrites_enabled', desired['filtering'])
+        current = {'filtering': {'rewrites_enabled': True,
+                                 'rewrites': [{'domain': 'existing.test', 'answer': '192.0.2.1'}]}}
+        merged = helper('merge-config').merge(current, desired)
+        self.assertEqual(merged['filtering']['rewrites'], current['filtering']['rewrites'])
+        self.assertEqual(merged['filtering']['rewrites_enabled'], current['filtering']['rewrites_enabled'])
 
     def test_netbird_migration_is_scoped_and_idempotent(self):
         reconcile = helper('netbird-dns').reconcile

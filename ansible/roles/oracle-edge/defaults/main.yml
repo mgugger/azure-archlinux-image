@@ -1,0 +1,172 @@
+---
+oracle_edge_grafana_repo_file: grafana
+oracle_edge_grafana_repo_url: https://rpm.grafana.com
+oracle_edge_grafana_repo_key_url: https://rpm.grafana.com/gpg.key
+oracle_edge_grafana_package: alloy
+oracle_edge_alloy_service: alloy.service
+oracle_edge_alloy_config_dir: /etc/alloy
+oracle_edge_alloy_data_dir: /var/lib/alloy
+oracle_edge_alloy_env_file: "{{ oracle_edge_alloy_config_dir }}/grafana-cloud.env"
+oracle_edge_alloy_proxy_url: ""
+oracle_edge_alloy_cpu_quota: 50%
+# Allow mapped executable, journal and WAL pages beyond the Go heap budget.
+oracle_edge_alloy_memory_high: 256M
+oracle_edge_alloy_memory_max: 384M
+oracle_edge_alloy_go_memory_limit: 64MiB
+oracle_edge_alloy_custom_args: >-
+  --server.http.listen-addr=127.0.0.1:12345
+  --server.http.enable-pprof=false
+  --server.http.disable-support-bundle
+  --cluster.enabled=false
+  --disable-reporting
+oracle_edge_alloy_logs_enabled: true
+oracle_edge_alloy_scrape_interval: 120s
+oracle_edge_alloy_journal_max_age: 30m
+oracle_edge_alloy_collectors:
+  - cpu
+  - diskstats
+  - filesystem
+  - loadavg
+  - meminfo
+  - netdev
+  - netstat
+  - stat
+  - time
+  - uname
+  - vmstat
+
+# Reuse the existing local secret without placing it in the repository.
+oracle_edge_grafana_key_source_file: "{{ oracle_edge_alloy_env_file }}"
+
+oracle_edge_grafana_metrics_url: "{{ (private_deployment | default({})).grafana_metrics_url | default('') }}"
+oracle_edge_grafana_metrics_id: "{{ (private_deployment | default({})).grafana_metrics_id | default('') }}"
+oracle_edge_grafana_logs_url: "{{ (private_deployment | default({})).grafana_logs_url | default('') }}"
+oracle_edge_grafana_logs_id: "{{ (private_deployment | default({})).grafana_logs_id | default('') }}"
+
+oracle_edge_update_on_calendar: "*-*-* 02:00:00"
+oracle_edge_update_randomized_delay: 30min
+oracle_edge_boot_device: /dev/oracleoci/oraclevda
+oracle_edge_boot_partition: /dev/sda3
+oracle_edge_boot_vg: ocivolume
+oracle_edge_root_lv: /dev/ocivolume/root
+oracle_edge_ssh_kex_algorithms:
+  - mlkem768x25519-sha256
+  - sntrup761x25519-sha512@openssh.com
+oracle_edge_ssh_ciphers:
+  - chacha20-poly1305@openssh.com
+  - aes256-gcm@openssh.com
+oracle_edge_ssh_macs:
+  - hmac-sha2-512-etm@openssh.com
+  - hmac-sha2-256-etm@openssh.com
+  - umac-128-etm@openssh.com
+oracle_edge_ssh_host_key_algorithms:
+  - ssh-ed25519
+  - ssh-ed25519-cert-v01@openssh.com
+oracle_edge_ssh_pubkey_accepted_algorithms:
+  - ssh-ed25519
+  - ssh-ed25519-cert-v01@openssh.com
+  - sk-ssh-ed25519@openssh.com
+  - sk-ssh-ed25519-cert-v01@openssh.com
+oracle_edge_ssh_ca_signature_algorithms:
+  - ssh-ed25519
+oracle_edge_reclaim_oled: true
+oracle_edge_oled_mount: /var/oled
+oracle_edge_oled_lv: /dev/ocivolume/oled
+oracle_edge_diagnostic_units:
+  - kdump.service
+  - mcelog.service
+  - pmcd.service
+  - pmie.service
+  - pmlogger.service
+  - pmie_farm.service
+  - pmlogger_farm.service
+  - pmie_check.timer
+  - pmie_daily.timer
+  - pmie_farm_check.timer
+  - pmlogger_check.timer
+  - pmlogger_daily.timer
+  - pmlogger_farm_check.timer
+oracle_edge_diagnostic_packages:
+  - pcp
+  - pcp-conf
+  - pcp-doc
+  - pcp-libs
+  - pcp-oracle-conf
+  - pcp-pmda-dm
+  - pcp-pmda-nfsclient
+  - pcp-pmda-openmetrics
+  - pcp-selinux
+  - pcp-system-tools
+  - pcp-zeroconf
+  - kexec-tools
+  - mcelog
+oracle_edge_unused_units:
+  - atd.service
+  - bluetooth.service
+  - crond.service
+  - dtprobed.service
+  - gssproxy.service
+  - iscsid.service
+  - iscsid.socket
+  - iscsilvm.service
+  - iscsi.service
+  - iscsiuio.service
+  - iscsiuio.socket
+  - ksplice.service
+  - ksplice-agent.service
+  - ksplice-agent.timer
+  - ksplice-prefetch.service
+  - libstoragemgmt.service
+  - mdmonitor.service
+  - multipathd.service
+  - multipathd.socket
+  - nfs-client.target
+  - nfs_client_id.service
+  - oci-kloglevel-update.service
+  - oracle-cloud-agent.service
+  - oracle-cloud-agent-updater.service
+  - rpcbind.service
+  - rpcbind.socket
+  - rsyslog.service
+  - smartd.service
+  - sssd.service
+  - sssd-kcm.socket
+  - udisks2.service
+oracle_edge_unused_packages:
+  - at
+  - bluez
+  - cronie
+  - cronie-anacron
+  - dtrace
+  - iscsi-initiator-utils
+  - iscsi-initiator-utils-iscsiuio
+  - ksplice
+  - ksplice-release-el9
+  - libstoragemgmt
+  - nfs-utils
+  - oracle-cloud-agent
+  - rpcbind
+  - rsyslog
+  - rsyslog-gnutls
+  - rsyslog-gssapi
+  - rsyslog-logrotate
+  - rsyslog-relp
+  - smartmontools
+  - udisks2
+  - udisks2-iscsi
+  - udisks2-lvm2
+oracle_edge_disk_swapfiles:
+  - path: /.swapfile
+    size: 945M
+    priority: -2
+  - path: /swapfile
+    size: 2G
+    priority: -3
+oracle_edge_vm_swappiness: 20
+oracle_edge_zram_size: ram
+oracle_edge_public_wireguard_port: 51820/udp
+oracle_edge_console_2fa_enabled: false
+oracle_edge_console_user: "{{ (private_deployment | default({})).ssh_user | default('example') }}"
+oracle_edge_console_password: ""
+oracle_edge_totp_base32: ""
+oracle_edge_legacy_cloud_user: opc

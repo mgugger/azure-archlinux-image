@@ -17,6 +17,7 @@
       - netbird_dashboard_dir is match('^/var/lib/netbird-dashboard(/[a-zA-Z0-9_-]+)*$')
       - netbird_stun_port | int > 1024
       - netbird_stun_port | int < 65536
+      - netbird_tls_key_type in ['p384', 'rsa4096']
     fail_msg: "Supply a real public hostname through external private vars, loopback-only backend endpoints, an unprivileged STUN port, and a dashboard directory under /var/lib/netbird-dashboard. Repository example hostnames are not deployable."
 
 - name: Load server-local NetBird secrets

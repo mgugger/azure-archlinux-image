@@ -1,30 +1,85 @@
 logging {
-  level  = "info"
+  level  = "warn"
   format = "logfmt"
 }
 
 prometheus.exporter.unix "node" {
+  set_collectors = [
+{% for collector in grafana_alloy_collectors %}
+    "{{ collector }}",
+{% endfor %}
+  ]
+}
+
+discovery.relabel "node" {
+  targets = prometheus.exporter.unix.node.targets
+
+  rule {
+    target_label = "job"
+    replacement  = "integrations/node_exporter"
+  }
+
+  rule {
+    target_label = "instance"
+    replacement  = constants.hostname
+  }
 }
 
 prometheus.scrape "node" {
-  targets    = prometheus.exporter.unix.node.targets
-  forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+  targets         = discovery.relabel.node.output
+  forward_to      = [prometheus.remote_write.grafana_cloud.receiver]
+  scrape_interval = "{{ grafana_alloy_scrape_interval }}"
+  scrape_timeout  = "15s"
 }
 
 prometheus.remote_write "grafana_cloud" {
   endpoint {
     url       = "{{ grafana_alloy_metrics_url }}"
-    proxy_url = "http://127.0.0.1:8888"
+{% if grafana_alloy_proxy_url | default('') | length > 0 %}
+    proxy_url = "{{ grafana_alloy_proxy_url }}"
+{% endif %}
+    send_exemplars = false
+    remote_timeout = "60s"
+
+    tls_config {
+      min_version = "TLS13"
+    }
 
     basic_auth {
       username = "{{ grafana_alloy_metrics_id }}"
       password = sys.env("GCLOUD_RW_API_KEY")
     }
+
+    queue_config {
+      capacity             = 5000
+      max_shards           = 2
+      min_shards           = 1
+      max_samples_per_send = 500
+      batch_send_deadline  = "10s"
+      sample_age_limit     = "1h"
+    }
   }
 }
 
+{% if grafana_alloy_logs_enabled %}
 loki.relabel "journal" {
   forward_to = []
+
+  rule {
+    target_label = "job"
+    replacement  = "integrations/node_exporter"
+  }
+
+  rule {
+    target_label = "instance"
+    replacement  = constants.hostname
+  }
+
+  rule {
+    source_labels = ["__journal_priority_keyword"]
+    regex         = "debug"
+    action        = "drop"
+  }
 
   rule {
     source_labels = ["__journal__hostname"]
@@ -43,12 +98,12 @@ loki.relabel "journal" {
 
   rule {
     source_labels = ["__journal_syslog_identifier"]
-    target_label  = "syslog_identifier"
+    target_label  = "source"
   }
 
   rule {
     source_labels = ["__journal__comm"]
-    target_label  = "comm"
+    target_label  = "name"
   }
 
   rule {
@@ -58,7 +113,7 @@ loki.relabel "journal" {
 }
 
 loki.source.journal "journal" {
-  max_age    = "24h"
+  max_age       = "{{ grafana_alloy_journal_max_age }}"
   relabel_rules = loki.relabel.journal.rules
   forward_to    = [loki.write.grafana_cloud.receiver]
 }
@@ -66,7 +121,20 @@ loki.source.journal "journal" {
 loki.write "grafana_cloud" {
   endpoint {
     url       = "{{ grafana_alloy_logs_url }}"
-    proxy_url = "http://127.0.0.1:8888"
+{% if grafana_alloy_proxy_url | default('') | length > 0 %}
+    proxy_url = "{{ grafana_alloy_proxy_url }}"
+{% endif %}
+    batch_size             = "256KiB"
+    batch_wait             = "5s"
+    remote_timeout         = "30s"
+    max_backoff_retries    = 3
+    min_backoff_period     = "2s"
+    max_backoff_period     = "30s"
+    retry_on_http_429      = true
+
+    tls_config {
+      min_version = "TLS13"
+    }
 
     basic_auth {
       username = "{{ grafana_alloy_logs_id }}"
@@ -74,3 +142,4 @@ loki.write "grafana_cloud" {
     }
   }
 }
+{% endif %}

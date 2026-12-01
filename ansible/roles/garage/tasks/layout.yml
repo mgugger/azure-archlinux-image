@@ -1,0 +1,99 @@
+---
+- name: Collect the desired Garage layout
+  ansible.builtin.set_fact:
+    garage_desired_layout: "{{ (garage_desired_layout | default([])) + [{'id': hostvars[item].garage_node_id.stdout.split('@')[0], 'zone': hostvars[item].garage_node_zone, 'capacity': (hostvars[item].garage_capacity_bytes | int if item in groups['garage_storage'] else none), 'tags': []}] }}"
+  loop: "{{ groups['garage_nodes'] | sort }}"
+
+- name: Install Garage layout reconciliation helper
+  ansible.builtin.copy:
+    src: reconcile-layout.py
+    dest: /usr/local/lib/garage-reconcile-layout
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Record the desired Garage layout
+  ansible.builtin.copy:
+    content: "{{ garage_desired_layout | to_nice_json }}\n"
+    dest: "{{ garage_config_dir }}/layout.json"
+    owner: root
+    group: root
+    mode: '0600'
+
+- name: Initialize or verify Garage layout
+  ansible.builtin.command:
+    argv:
+      - /usr/local/lib/garage-reconcile-layout
+      - --config
+      - "{{ garage_config_file }}"
+      - --layout
+      - "{{ garage_config_dir }}/layout.json"
+  register: garage_layout_result
+  changed_when: (garage_layout_result.stdout | from_json).changed
+
+- name: Require existing Caddy configuration and firewall guard
+  ansible.builtin.command:
+    argv: [/usr/bin/nft, list, chain, inet, filter, input]
+  register: garage_caddy_firewall
+  changed_when: false
+
+- name: Verify the internal Caddy listener is restricted to NetBird
+  ansible.builtin.assert:
+    that:
+      - >-
+        ('iifname != "wt0" ip daddr ' ~ garage_caddy_bind_address ~ ' tcp dport { 80, 443 } drop comment "ansible-caddy-internal-tcp"') in garage_caddy_firewall.stdout
+      - >-
+        ('iifname != "wt0" ip daddr ' ~ garage_caddy_bind_address ~ ' udp dport 443 drop comment "ansible-caddy-internal-udp"') in garage_caddy_firewall.stdout
+    fail_msg: Apply networking-hardening and Caddy for this internal address before publishing Garage.
+
+- name: Inspect the existing Garage Caddy site
+  ansible.builtin.stat:
+    path: /etc/caddy/sites/internal/garage.caddy
+  register: garage_caddy_previous
+
+- name: Stage and validate the Garage Caddy site
+  block:
+    - name: Install internal Garage Caddy site
+      ansible.builtin.template:
+        src: garage.caddy.j2
+        dest: /etc/caddy/sites/internal/garage.caddy
+        owner: root
+        group: root
+        mode: '0644'
+        backup: true
+        validate: /usr/bin/caddy validate --adapter caddyfile --config %s
+      register: garage_caddy_site
+      notify: Reload Caddy for Garage
+
+    - name: Validate the complete Caddy configuration
+      ansible.builtin.command:
+        argv: [/usr/bin/caddy, validate, --adapter, caddyfile, --config, /etc/caddy/Caddyfile]
+      changed_when: false
+  rescue:
+    - name: Restore the previous Garage Caddy site
+      ansible.builtin.copy:
+        src: "{{ garage_caddy_site.backup_file }}"
+        dest: /etc/caddy/sites/internal/garage.caddy
+        remote_src: true
+        owner: "{{ garage_caddy_previous.stat.uid }}"
+        group: "{{ garage_caddy_previous.stat.gid }}"
+        mode: preserve
+      when:
+        - garage_caddy_site is defined
+        - garage_caddy_site.backup_file is defined
+
+    - name: Remove a newly created invalid Garage Caddy site
+      ansible.builtin.file:
+        path: /etc/caddy/sites/internal/garage.caddy
+        state: absent
+      when:
+        - not garage_caddy_previous.stat.exists
+        - garage_caddy_site is defined
+        - garage_caddy_site.changed | default(false)
+
+    - name: Report the Garage Caddy configuration failure
+      ansible.builtin.fail:
+        msg: Garage Caddy validation failed; the previous site was restored.
+
+- name: Apply the Garage Caddy site
+  ansible.builtin.meta: flush_handlers

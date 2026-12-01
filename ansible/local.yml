@@ -1,12 +1,9 @@
 ---
-# Entry point for ansible-pull.
-# Usage:  ansible-pull -U <repo-url> ansible/local.yml
-#
-# Roles applied here are idempotent; safe to re-run on every boot via
-# cloud-init or a systemd timer.
+# App-server entry point. Ad-hoc inventories remain usable for ansible-pull
+# and existing one-host commands; the managed inventory selects role groups.
 
 - name: All roles
-  hosts: all
+  hosts: main_app_servers:ungrouped
   connection: ssh
   become: true
   pre_tasks:
@@ -28,21 +25,32 @@
       when: lookup('ansible.builtin.fileglob', playbook_dir + '/secrets/grafana-alloy.local.yml') | length > 0
 
   roles:
-    - networking-hardening
-    #- snapper
-    - { role: restic, tags: [restic] }
-    - { role: caddy, tags: [caddy] }
-    - { role: vaultwarden, tags: [apps, vaultwarden] }
-    # - grafana-alloy
-    #- jellyfin
-    #- pacman-auto-update
-    #- yay-bin
-    - { role: trilium-next-server, tags: [trilium-next-server] }
-    #- { role: rclone-onedrive, tags: [apps, rclone-onedrive] }
-    #- { role: immich, tags: [apps, immich] }
-    #- { role: papra, tags: [apps, papra] }
-    - { role: netbird, tags: [apps, netbird] }
-    - { role: netbird-client, tags: [apps, netbird-client] }
-    - { role: adguardhome, tags: [apps, adguardhome] }
-    - { role: bifrost, tags: [apps, bifrost] }
-    - { role: open-webui, tags: [apps, open-webui] }
+    - { role: host-maintenance, tags: [host-maintenance], when: "not (inventory_roles_managed | default(false) | bool) or 'role_host_maintenance' in group_names" }
+    - { role: networking-hardening, when: "not (inventory_roles_managed | default(false) | bool) or 'role_networking_hardening' in group_names" }
+    - { role: snapper, when: "'role_snapper' in group_names" }
+    - { role: restic, tags: [restic], when: "not (inventory_roles_managed | default(false) | bool) or 'role_restic' in group_names" }
+    - { role: caddy, tags: [caddy], when: "not (inventory_roles_managed | default(false) | bool) or 'role_caddy' in group_names" }
+    - { role: vaultwarden, tags: [apps, vaultwarden], when: "not (inventory_roles_managed | default(false) | bool) or 'role_vaultwarden' in group_names" }
+    - { role: grafana-alloy, tags: [grafana-alloy], when: "not (inventory_roles_managed | default(false) | bool) or 'role_grafana_alloy' in group_names" }
+    - { role: jellyfin, tags: [apps, jellyfin], when: "'role_jellyfin' in group_names" }
+    - { role: pacman-auto-update, when: "'role_pacman_auto_update' in group_names" }
+    - { role: yay-bin, when: "'role_yay_bin' in group_names" }
+    - { role: trilium-next-server, tags: [trilium-next-server], when: "not (inventory_roles_managed | default(false) | bool) or 'role_trilium_next_server' in group_names" }
+    - { role: rclone-onedrive, tags: [apps, rclone-onedrive], when: "'role_rclone_onedrive' in group_names" }
+    - { role: immich, tags: [apps, immich], when: "'role_immich' in group_names" }
+    - { role: papra, tags: [apps, papra], when: "'role_papra' in group_names" }
+    - { role: netbird, tags: [apps, netbird], when: "not (inventory_roles_managed | default(false) | bool) or 'role_netbird' in group_names" }
+    - { role: netbird-client, tags: [apps, netbird-client], when: "not (inventory_roles_managed | default(false) | bool) or 'role_netbird_client' in group_names" }
+    - { role: adguardhome, tags: [apps, adguardhome], when: "'role_adguardhome' in group_names" }
+    - { role: bifrost, tags: [apps, bifrost], when: "not (inventory_roles_managed | default(false) | bool) or 'role_bifrost' in group_names" }
+    - { role: open-webui, tags: [apps, open-webui], when: "not (inventory_roles_managed | default(false) | bool) or 'role_open_webui' in group_names" }
+
+  handlers:
+    - name: Reload systemd daemon
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Reload nftables
+      ansible.builtin.command:
+        argv: [/usr/bin/nft, --file, /etc/nftables.conf]
+      changed_when: true

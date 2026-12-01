@@ -1,6 +1,9 @@
 # Managed keys only; runtime-generated settings and UI credentials are preserved.
+{% if adguardhome_ui_users | length > 0 %}
+users: {{ adguardhome_ui_users | to_json }}
+{% endif %}
 http:
-  address: "127.0.0.1:{{ adguardhome_http_port }}"
+  address: "{{ adguardhome_http_bind_host }}:{{ adguardhome_http_port }}"
 http_proxy: {{ adguardhome_proxy_url | to_json }}
 dns:
   bind_hosts: ["127.0.0.1", {{ adguardhome_netbird_ip | to_json }}]
@@ -14,6 +17,7 @@ dns:
   ratelimit: 100
   allowed_clients: ["127.0.0.1", "100.64.0.0/10"]
   cache_enabled: true
+  cache_size: 1048576
   enable_dnssec: true
 filtering:
   protection_enabled: true

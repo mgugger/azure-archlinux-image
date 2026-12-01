@@ -1,0 +1,12 @@
+https://{{ rclone_garage_domain }} {
+    bind {{ rclone_garage_bind_address }}
+    tls internal
+    @root path /
+    redir @root /login?url=https%3A%2F%2F{{ rclone_garage_domain }}%2Frc%2F 302
+    handle_path /rc/* {
+        reverse_proxy 127.0.0.1:{{ rclone_garage_gui_api_port }}
+    }
+    handle {
+        reverse_proxy 127.0.0.1:{{ rclone_garage_gui_port }}
+    }
+}

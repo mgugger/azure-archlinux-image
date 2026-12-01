@@ -4,8 +4,15 @@ adguardhome_interface: wt0
 # NetBird's embedded resolver already owns port 53 on this address.
 adguardhome_dns_port: 5354
 adguardhome_http_port: 3001
+adguardhome_http_bind_host: 127.0.0.1
+adguardhome_remote_uis: "{{ (private_deployment | default({})).adguard_remote_uis | default([]) }}"
+adguardhome_caddy_netbird_ip: "{{ (caddy_internal_bind_addresses | default([adguardhome_netbird_ip])) | first }}"
 adguardhome_domain: "dns.{{ caddy_public_domain | default('example.com') }}"
-adguardhome_proxy_url: http://127.0.0.1:8888
+adguardhome_proxy_url: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+adguardhome_cpu_quota: 100%
+adguardhome_memory_high: 384M
+adguardhome_memory_max: 640M
+adguardhome_go_memory_limit: 320MiB
 adguardhome_quad9_ips: [9.9.9.9, 149.112.112.112]
 # Literal-IP DoH endpoints have valid IP certificates and need no plaintext bootstrap.
 adguardhome_upstreams: ['https://9.9.9.9/dns-query', 'https://149.112.112.112/dns-query']
@@ -25,3 +32,15 @@ adguardhome_netbird_nameserver_name: AdGuard Home
 # Migrate the previously configured Quad9 group rather than leaving two primaries.
 adguardhome_netbird_replace_name: Quad9 DNS
 adguardhome_restic_files_path: /etc/restic/root.files
+adguardhome_container_image: docker.io/adguard/adguardhome:v0.107.80
+adguardhome_container_config_dir: /var/lib/adguardhome/conf
+adguardhome_container_work_dir: /var/lib/adguardhome/work
+adguardhome_container_memory_high: 256M
+adguardhome_container_memory_max: 384M
+adguardhome_publish_ui: true
+adguardhome_os_user: adguardhome
+adguardhome_os_group: adguardhome
+adguardhome_ui_users: []
+adguardhome_ui_credentials_source: /etc/adguardhome/ui-credentials.json
+adguardhome_ui_credentials_source_host: "{{ (private_deployment | default({})).hub_ip | default('100.64.0.10') }}"
+adguardhome_ui_credentials_source_user: "{{ (private_deployment | default({})).ssh_user | default('example') }}"

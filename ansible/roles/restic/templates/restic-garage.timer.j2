@@ -1,0 +1,9 @@
+[Unit]
+Description=Schedule Restic backups to Garage
+
+[Timer]
+OnCalendar={{ restic_garage_backup_on_calendar }}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -21,10 +21,10 @@
     state: present
     update_cache: false
   environment:
-    http_proxy: "http://127.0.0.1:8888"
-    https_proxy: "http://127.0.0.1:8888"
-    HTTP_PROXY: "http://127.0.0.1:8888"
-    HTTPS_PROXY: "http://127.0.0.1:8888"
+    http_proxy: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    https_proxy: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    HTTP_PROXY: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    HTTPS_PROXY: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
   when: not pacman_auto_update_bin_stat.stat.exists
 
 - name: Install pacman-auto-update
@@ -32,6 +32,22 @@
     cmd: /bin/bash /tmp/pacman-auto-update-install.sh
   become: false
   when: not pacman_auto_update_bin_stat.stat.exists
+
+- name: Preserve running kernel modules across automatic kernel upgrades
+  community.general.pacman:
+    name: kernel-modules-hook
+    state: present
+    update_cache: false
+  environment:
+    http_proxy: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    https_proxy: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    HTTP_PROXY: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+    HTTPS_PROXY: "{{ networking_hardening_proxy_url | default('http://proxy:8888') }}"
+
+- name: Clean up stale kernel module trees on subsequent boots
+  ansible.builtin.systemd:
+    name: linux-modules-cleanup.service
+    enabled: true
 
 - name: Ensure pacman-auto-update service drop-in directory exists
   ansible.builtin.file:
@@ -56,6 +72,37 @@
     owner: root
     group: root
     mode: '0644'
+  notify: Reload systemd daemon
+
+- name: Repair multiline orphan pruning in pacman-auto-update
+  ansible.builtin.replace:
+    path: /usr/bin/pacman-auto-update
+    regexp: '^(\s*)elif ! error=.*$'
+    replace: '\1elif ! error="$("${commands[@]}" 2>&1 >"/dev/null")" ; then'
+
+- name: Pass orphan package names as distinct Pacman arguments
+  ansible.builtin.replace:
+    path: /usr/bin/pacman-auto-update
+    regexp: '(?ms)^pruneOrphans \(\) \{\n.*?^\}\n'
+    replace: |
+      pruneOrphans () {
+        local -a orphans
+        mapfile -t orphans < <(pacman --query --deps --unrequired --quiet || true)
+
+        if [[ -n "${orphans[*]}" ]]; then
+          so pacman --noconfirm --remove --recursive --unneeded "${orphans[@]}"
+        fi
+      }
+
+- name: Clean the Pacman cache after successful updates
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/pacman-auto-update.service.d/cache-cleanup.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      [Service]
+      ExecStartPost=/usr/bin/find /var/cache/pacman/pkg -mindepth 1 -maxdepth 1 -type f -delete
   notify: Reload systemd daemon
 
 - name: Set pacman-auto-update timer schedule override

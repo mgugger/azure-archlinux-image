@@ -1,0 +1,11 @@
+[Unit]
+Description=Schedule Restic retention for Garage
+
+[Timer]
+OnCalendar={{ restic_garage_prune_on_calendar }}
+RandomizedDelaySec={{ restic_prune_randomized_delay }}
+Persistent=true
+Unit=restic-garage-prune.service
+
+[Install]
+WantedBy=timers.target

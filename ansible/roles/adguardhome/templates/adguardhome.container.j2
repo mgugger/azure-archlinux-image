@@ -1,0 +1,26 @@
+[Unit]
+Description=AdGuard Home DNS resolver
+Wants=network-online.target
+After=network-online.target netbird.service
+
+[Container]
+Image={{ adguardhome_container_image }}
+ContainerName=adguardhome
+Network=host
+User={{ adguardhome_uid }}:{{ adguardhome_gid }}
+Volume={{ adguardhome_container_config_dir }}:/opt/adguardhome/conf:Z
+Volume={{ adguardhome_container_work_dir }}:/opt/adguardhome/work:Z
+Environment=GOMEMLIMIT={{ adguardhome_go_memory_limit }}
+Environment=GOGC=50
+
+[Service]
+Restart=always
+TimeoutStartSec=300
+CPUQuota={{ adguardhome_cpu_quota }}
+MemoryHigh={{ adguardhome_container_memory_high }}
+MemoryMax={{ adguardhome_container_memory_max }}
+TasksMax=256
+OOMPolicy=stop
+
+[Install]
+WantedBy=multi-user.target

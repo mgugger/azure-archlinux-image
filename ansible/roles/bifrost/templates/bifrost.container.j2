@@ -17,6 +17,8 @@ Environment=APP_DIR=/app/data
 Environment=HTTP_PROXY={{ bifrost_proxy_url }}
 Environment=HTTPS_PROXY={{ bifrost_proxy_url }}
 Environment=NO_PROXY=localhost,127.0.0.1,::1
+Environment=GOMEMLIMIT={{ bifrost_go_memory_limit }}
+Environment=GOGC=50
 NoNewPrivileges=true
 DropCapability=all
 
@@ -26,6 +28,12 @@ Environment="HTTPS_PROXY={{ bifrost_proxy_url }}"
 Restart=always
 TimeoutStartSec=900
 UMask=0077
+NoNewPrivileges=true
+CPUQuota={{ bifrost_cpu_quota }}
+MemoryHigh={{ bifrost_memory_high }}
+MemoryMax={{ bifrost_memory_max }}
+TasksMax=256
+OOMPolicy=stop
 
 [Install]
 WantedBy=multi-user.target

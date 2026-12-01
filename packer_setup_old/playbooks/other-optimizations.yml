@@ -55,6 +55,7 @@
   copy:
     owner: root
     group: root
+    mode: '0644'
     force: yes
     dest: /mnt/etc/systemd/system/tmp.mount.d/size.conf
     content: |
